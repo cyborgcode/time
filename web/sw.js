@@ -1,7 +1,7 @@
 // Kairos service worker: offline app shell + push notifications whose
 // buttons ("Start break", "Skip", "+5 min") work without opening the app.
 
-const VERSION = 'kairos-v6';
+const VERSION = 'kairos-v7';
 const SHELL = [
   '/',
   '/index.html',

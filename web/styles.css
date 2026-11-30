@@ -67,8 +67,11 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
 /* App-like on phones: no text inflation, no double-tap zoom, no callouts. */
-html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; touch-action: manipulation; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; touch-action: manipulation; overflow: hidden; overscroll-behavior: none; }
+/* The document itself never scrolls (only #view and the preferences pane
+   do), and it is exactly as tall as the visible screen (see index.html). */
 body {
+  position: fixed; top: 0; right: 0; bottom: 0; left: 0; height: var(--app-height, 100dvh); overflow: hidden;
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
   font-family: var(--font);
   font-size: 15px;
@@ -148,7 +151,8 @@ button.link { background: none; padding: 0; min-height: 0; color: var(--accent);
 .offline-badge { font-size: 12px; color: var(--dim); display: inline-flex; align-items: center; gap: 4px; }
 .offline-badge::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #e5a50a; }
 
-#view { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding-bottom: var(--safe-bottom); }
+#view { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-y: contain; padding-bottom: var(--safe-bottom); }
+body.prefs-mode #view { overflow: hidden; padding-bottom: 0; }
 .page { width: 100%; max-width: 400px; margin: 0 auto; padding: 32px 24px 40px; }
 .page.wide { max-width: 640px; }
 
@@ -203,7 +207,7 @@ button.link { background: none; padding: 0; min-height: 0; color: var(--accent);
 
 /* ---------- compact ---------- */
 body.compact .headerbar { display: none; }
-.compact-wrap { min-height: 100vh; display: grid; place-items: center; padding: 16px; }
+.compact-wrap { min-height: 100%; display: grid; place-items: center; padding: 16px; }
 .compact-card {
   display: flex; width: min(100%, 330px); background: var(--view-bg); border-radius: 14px; box-shadow: var(--card-shadow);
 }
@@ -311,21 +315,21 @@ input.slider::-moz-range-thumb { width: 20px; height: 20px; border: 0; border-ra
 /* ---------- preferences (split view) ---------- */
 .prefs { display: flex; height: 100%; }
 .prefs-sidebar { width: 280px; flex: none; background: var(--sidebar-bg); display: flex; flex-direction: column; }
-.prefs-sidebar .side-title { height: 47px; display: grid; place-items: center; font-weight: 700; flex: none; padding-top: var(--safe-top); }
-.prefs-sidebar nav { padding: 6px 6px; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
+.prefs-sidebar .side-title { min-height: calc(47px + var(--safe-top)); display: grid; place-items: center; font-weight: 700; flex: none; padding-top: var(--safe-top); }
+.prefs-sidebar nav { flex: 1; min-height: 0; padding: 6px 6px calc(6px + var(--safe-bottom)); display: flex; flex-direction: column; gap: 2px; overflow-y: auto; overscroll-behavior-y: contain; }
 .prefs-sidebar a { display: flex; align-items: center; gap: 12px; padding: 0 12px; min-height: 40px; border-radius: 6px; color: var(--fg); text-decoration: none; }
 .prefs-sidebar a:hover { background: var(--row-hover); }
 .prefs-sidebar a.active { background: var(--selected); }
 .prefs-content { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--window-bg); }
 .prefs-content .headerbar { box-shadow: none; background: var(--window-bg); }
-.prefs-scroll { flex: 1; overflow-y: auto; padding-bottom: var(--safe-bottom); }
+.prefs-scroll { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-y: contain; padding-bottom: calc(16px + var(--safe-bottom)); }
 .prefs-scroll .page { max-width: 600px; padding-top: 20px; }
 body.prefs-mode .app-header { display: none; }
 @media (max-width: 760px) {
   .prefs-sidebar { width: 100%; }
   .prefs[data-page] .prefs-sidebar { display: none; }
   .prefs:not([data-page]) .prefs-content { display: none; }
-  .prefs-sidebar .side-title { display: grid; grid-template-columns: 40px 1fr 40px; padding: 0 7px; padding-top: var(--safe-top); }
+  .prefs-sidebar .side-title { display: grid; grid-template-columns: 40px 1fr 40px; padding: 0 7px; padding-top: var(--safe-top); min-height: calc(47px + var(--safe-top)); }
 }
 @media (min-width: 761px) {
   .prefs .back-btn { display: none; }
@@ -357,7 +361,7 @@ body.prefs-mode .app-header { display: none; }
 
 /* ---------- dialogs & toast ---------- */
 dialog.adw-dialog {
-  border: 0; padding: 0; border-radius: 14px; width: min(440px, calc(100vw - 24px)); max-height: calc(100vh - 48px);
+  border: 0; padding: 0; border-radius: 14px; width: min(440px, calc(100vw - 24px)); max-height: calc(var(--app-height, 100dvh) - 48px - var(--safe-top) - var(--safe-bottom));
   background: var(--window-bg); color: var(--fg); box-shadow: 0 2px 24px rgb(0 0 0 / 25%);
 }
 dialog.adw-dialog::backdrop { background: var(--dialog-backdrop); }
@@ -380,7 +384,10 @@ dialog.alert h3 { font-size: 20px; }
 #toast .link { color: #78aeed; font-weight: 700; text-decoration: none; }
 
 /* ---------- auth ---------- */
-.auth-wrap { min-height: 100%; display: grid; place-items: center; padding: 24px; }
+.auth-wrap {
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; display: grid; place-items: center; place-items: safe center;
+  padding: calc(24px + var(--safe-top)) 24px calc(24px + var(--safe-bottom));
+}
 .auth { width: min(380px, 100%); display: flex; flex-direction: column; gap: 14px; text-align: center; }
 .auth img { margin: 0 auto 6px; }
 .auth h1 { font-size: 26px; font-weight: 800; }

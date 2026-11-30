@@ -14,6 +14,23 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=2">
+  <script>
+    // iPhone home-screen apps can report a CSS viewport taller than the area
+    // they really get (by the status bar), which let the page scroll under the
+    // status bar and cut off the bottom. Size the app from innerHeight instead.
+    (function () {
+      var root = document.documentElement;
+      var set = function () { root.style.setProperty('--app-height', window.innerHeight + 'px'); };
+      set();
+      addEventListener('resize', set);
+      addEventListener('pageshow', set);
+      addEventListener('orientationchange', function () { setTimeout(set, 300); });
+      // After the keyboard closes iOS can leave the page shifted: put it back.
+      document.addEventListener('focusout', function () {
+        setTimeout(function () { if (!document.activeElement || document.activeElement === document.body) window.scrollTo(0, 0); }, 60);
+      });
+    })();
+  </script>
   <link rel="stylesheet" href="/styles.css">
   <link rel="modulepreload" href="/js/app.js">
   <link rel="modulepreload" href="/js/api.js">
