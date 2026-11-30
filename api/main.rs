@@ -5,14 +5,18 @@
 //! `/api/sync`; Upstash QStash (optional) wakes the function at the end of each
 //! block so phones get notified even when every device is closed.
 
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
 use axum::extract::Request;
 use axum::http::{StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
-use tower::ServiceBuilder;
-use vercel_runtime::axum::VercelLayer;
-use vercel_runtime::{run, Error};
+use vercel_runtime::axum::StreamingUtils;
+use vercel_runtime::{run, AppState, Error, ResponseBody};
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
@@ -36,8 +40,44 @@ async fn main() -> Result<(), Error> {
     }
     .layer(middleware::from_fn(restore_path));
 
-    let service = ServiceBuilder::new().layer(VercelLayer::new()).service(app);
-    run(service).await
+    run(KairosService { router: app }).await
+}
+
+/// Like vercel_runtime's axum adapter, but it keeps the per-request handle to
+/// `wait_until`, so bookkeeping (block records, push, webhooks) can finish
+/// after the reply is sent.
+#[derive(Clone)]
+struct KairosService {
+    router: Router,
+}
+
+impl tower::Service<(AppState, vercel_runtime::Request)> for KairosService {
+    type Response = hyper_response::Response;
+    type Error = Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, (state, req): (AppState, vercel_runtime::Request)) -> Self::Future {
+        let router = self.router.clone();
+        Box::pin(async move {
+            let (parts, body) = req.into_parts();
+            let bytes = http_body_util::BodyExt::collect(body).await.map_err(|e| Box::new(e) as Error)?.to_bytes();
+            let req = axum::http::Request::from_parts(parts, axum::body::Body::from(bytes));
+            let background: kairos_server::Background = Arc::new(move |work| state.wait_until(work));
+            let response = kairos_server::BACKGROUND
+                .scope(background, tower::ServiceExt::oneshot(router, req))
+                .await
+                .unwrap_or_else(|never| match never {});
+            StreamingUtils::process_response(response).await
+        })
+    }
+}
+
+mod hyper_response {
+    pub type Response = vercel_runtime::Response<super::ResponseBody>;
 }
 
 async fn build() -> anyhow_like::Result<Router> {

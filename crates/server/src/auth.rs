@@ -88,6 +88,33 @@ impl LoginLimiter {
     }
 }
 
+// Verified tokens are remembered for a minute so most requests skip a
+// database round trip. A revoked token can keep working on an already-warm
+// server instance for at most that long.
+const TOKEN_TTL_MS: i64 = 60_000;
+
+static TOKENS: std::sync::OnceLock<Mutex<HashMap<String, (AuthUser, i64)>>> = std::sync::OnceLock::new();
+
+fn cached_token(hash: &str, now: i64) -> Option<AuthUser> {
+    let map = TOKENS.get()?.lock().unwrap_or_else(|e| e.into_inner());
+    map.get(hash).filter(|(_, at)| now - at < TOKEN_TTL_MS).map(|(u, _)| u.clone())
+}
+
+fn cache_token(hash: String, user: &AuthUser, now: i64) {
+    let mut map = TOKENS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if map.len() > 10_000 {
+        map.retain(|_, (_, at)| now - *at < TOKEN_TTL_MS);
+    }
+    map.insert(hash, (user.clone(), now));
+}
+
+/// Forget cached tokens of a user (sign-out, revocation) on this instance.
+pub fn forget_tokens(user_id: &str) {
+    if let Some(m) = TOKENS.get() {
+        m.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, (u, _)| u.user_id != user_id);
+    }
+}
+
 /// The authenticated caller. Accepts `Authorization: Bearer <token>` or,
 /// for WebSockets (browsers can't set headers there), `?token=<token>`.
 #[derive(Clone, Debug)]
@@ -116,8 +143,16 @@ where
         });
         let token = header.or(query).ok_or_else(|| AppError::Unauthorized("missing token".into()))?;
         let now = crate::now_ms();
-        match app.db.token_lookup(&hash_token(&token), now).await? {
-            Some((user_id, token_id)) => Ok(AuthUser { user_id, token_id }),
+        let hash = hash_token(&token);
+        if let Some(user) = cached_token(&hash, now) {
+            return Ok(user);
+        }
+        match app.db.token_lookup(&hash, now).await? {
+            Some((user_id, token_id)) => {
+                let user = AuthUser { user_id, token_id };
+                cache_token(hash, &user, now);
+                Ok(user)
+            }
             None => Err(AppError::Unauthorized("invalid or revoked token".into())),
         }
     }

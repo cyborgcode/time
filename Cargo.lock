@@ -1591,6 +1591,7 @@ name = "kairos-vercel"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "http-body-util",
  "kairos-server",
  "serde_json",
  "tokio",

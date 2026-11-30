@@ -61,20 +61,37 @@ function heading(from, to) {
   return [from.toLocaleDateString([], { month: 'long' }), sameYear ? '' : String(from.getFullYear())];
 }
 
+let drawToken = 0;
+
+/** Show the last known numbers instantly, then the fresh ones. */
 export async function draw() {
   if (!root) return;
+  const token = ++drawToken;
   const [from, to] = bounds();
   const qs = `from=${isoDate(from)}&to=${isoDate(to)}`;
-  let data, blocks = null;
-  try {
-    [data, blocks] = await Promise.all([
-      api.get(`/api/stats?${qs}`),
-      view.range === 'day' ? api.get(`/api/blocks?${qs}`).then((r) => r.blocks) : null,
-    ]);
-  } catch (e) {
-    clear(root, h('div', { class: 'page' }, h('div', { class: 'status-page' }, h('h2', {}, 'Stats unavailable'), e.message)));
-    return;
+  const day = view.range === 'day';
+  const cachedData = api.cached(`/api/stats?${qs}`);
+  const cachedBlocks = day ? api.cached(`/api/blocks?${qs}`) : null;
+  let shown = null;
+  if (cachedData && (!day || cachedBlocks)) {
+    shown = JSON.stringify([cachedData.report, cachedBlocks]);
+    render(from, to, cachedData, cachedBlocks?.blocks ?? null);
   }
+  try {
+    const [data, blocks] = await Promise.all([
+      api.get(`/api/stats?${qs}`),
+      day ? api.get(`/api/blocks?${qs}`) : null,
+    ]);
+    if (token !== drawToken || !statsMounted() && shown) return; // the user moved on
+    if (JSON.stringify([data.report, blocks]) !== shown) render(from, to, data, blocks?.blocks ?? null);
+  } catch (e) {
+    if (!shown && token === drawToken) {
+      clear(root, h('div', { class: 'page' }, h('div', { class: 'status-page' }, h('h2', {}, 'Stats unavailable'), e.message)));
+    }
+  }
+}
+
+function render(from, to, data, blocks) {
   const r = data.report;
   const today = data.today;
   const [title, sub] = heading(from, to);

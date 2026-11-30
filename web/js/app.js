@@ -29,12 +29,19 @@ async function boot() {
   }
   document.addEventListener('pointerdown', () => sound.unlock(), { capture: true });
   document.addEventListener('keydown', () => sound.unlock(), { capture: true, once: true });
-  try {
-    store.config = await api.get('/api/config');
-  } catch (e) {
-    store.config = { signup_allowed: false, version: '' };
-    // e.g. a fresh Vercel deployment without a database yet: say so.
-    if (e.status === 503) store.configError = e.message;
+  // Start from what the device remembers; refresh in the background.
+  const cachedConfig = api.cached('/api/config');
+  if (cachedConfig && api.token) {
+    store.config = cachedConfig;
+    api.get('/api/config').then((c) => { store.config = c; api.setRealtime(c.realtime); }).catch(() => {});
+  } else {
+    try {
+      store.config = await api.get('/api/config');
+    } catch (e) {
+      store.config = { signup_allowed: false, version: '' };
+      // e.g. a fresh Vercel deployment without a database yet: say so.
+      if (e.status === 503) store.configError = e.message;
+    }
   }
   api.setRealtime(store.config.realtime);
   if (!api.token) return showAuth();
@@ -42,14 +49,26 @@ async function boot() {
 }
 
 async function startApp() {
-  try {
-    const me = await api.get('/api/me');
+  const useMe = (me) => {
     store.user = me.user;
     store.settings = me.settings;
     api.setSettings(me.settings);
-  } catch {
-    if (!api.token) return showAuth();
-    toast('Offline — showing the last known state');
+  };
+  const cachedMe = api.cached('/api/me');
+  if (cachedMe) {
+    // Show the app right away; the server's copy follows.
+    useMe(cachedMe);
+    api.get('/api/me').then((me) => {
+      useMe(me);
+      if (preferencesMounted() && !document.activeElement?.closest('.prefs')) drawPrefs();
+    }).catch(() => {});
+  } else {
+    try {
+      useMe(await api.get('/api/me'));
+    } catch {
+      if (!api.token) return showAuth();
+      toast('Offline — showing the last known state');
+    }
   }
   buildShell();
   api.connect();
@@ -142,6 +161,14 @@ function buildShell() {
     if (preferencesMounted() && !document.activeElement?.closest('.prefs')) drawPrefs();
   });
   api.addEventListener('data', onData);
+  // A list was refreshed in the background: redraw what shows it.
+  api.addEventListener('fresh', (e) => {
+    const kind = e.detail;
+    if (kind === 'subjects' || kind === 'tasks') tickTimer(true);
+    if (tasksMounted() && ['tasks', 'subjects', 'distractions'].includes(kind)) drawTasks();
+    if (examsMounted() && ['exams', 'subjects'].includes(kind)) drawExams();
+  });
+  api.addEventListener('syncerror', (e) => toast(`Couldn't save a change: ${e.detail}`));
   api.addEventListener('goal', (e) => {
     toast(`Daily goal reached${e.detail > 1 ? ` — ${e.detail} days in a row!` : '!'}`, { timeout: 5000 });
     if (prefs.sounds) sound.play('chime', prefs.focusVolume * 0.7);

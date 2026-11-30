@@ -142,6 +142,8 @@ enum Backend {
 #[derive(Clone)]
 pub struct Db {
     backend: Arc<Backend>,
+    /// The VAPID key, read in the same round trip as the schema check.
+    vapid: Arc<std::sync::OnceLock<String>>,
 }
 
 struct Turso {
@@ -484,6 +486,17 @@ fn task_from(r: &Row) -> Task {
     }
 }
 
+pub fn webhook_from(r: &Row) -> Webhook {
+    Webhook {
+        id: r.str(0),
+        url: r.str(1),
+        events: r.str(2).split(',').filter(|s| !s.is_empty()).map(String::from).collect(),
+        secret: r.str(3),
+        enabled: r.bool(4),
+        created_at: r.i64(5),
+    }
+}
+
 fn exam_from(r: &Row) -> Exam {
     Exam {
         id: r.str(0),
@@ -517,7 +530,7 @@ impl Db {
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
         )?;
         let legacy: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        let db = Db { backend: Arc::new(Backend::Local(Mutex::new(conn))) };
+        let db = Db { backend: Arc::new(Backend::Local(Mutex::new(conn))), vapid: Default::default() };
         db.migrate(legacy).await.map_err(|e| anyhow::anyhow!("migrating database: {e:?}"))?;
         Ok(db)
     }
@@ -527,6 +540,7 @@ impl Db {
         let base = url.trim().trim_end_matches('/').replacen("libsql://", "https://", 1).replacen("wss://", "https://", 1);
         let db = Db {
             backend: Arc::new(Backend::Remote(Turso { endpoint: format!("{base}/v2/pipeline"), token: token.trim().to_string(), http })),
+            vapid: Default::default(),
         };
         db.migrate(0).await.map_err(|e| anyhow::anyhow!("migrating database: {e:?}"))?;
         Ok(db)
@@ -565,8 +579,12 @@ impl Db {
             .pipeline(vec![
                 stmt("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", vec![]),
                 stmt("SELECT value FROM meta WHERE key = 'schema_version'", vec![]),
+                stmt("SELECT value FROM meta WHERE key = 'vapid_private_key'", vec![]),
             ])
             .await?;
+        if let Some(r) = out[2].rows.first() {
+            let _ = self.vapid.set(r.str(0));
+        }
         let mut version = out[1].rows.first().and_then(|r| r.str(0).parse::<usize>().ok()).unwrap_or(0);
         if version == 0 && legacy_user_version > 0 {
             version = legacy_user_version as usize; // databases created before the meta-based scheme
@@ -591,6 +609,11 @@ impl Db {
     // --- meta ---------------------------------------------------------------
 
     pub async fn meta_get(&self, key: &str) -> AppResult<Option<String>> {
+        if key == "vapid_private_key" {
+            if let Some(v) = self.vapid.get() {
+                return Ok(Some(v.clone()));
+            }
+        }
         Ok(self.query_one("SELECT value FROM meta WHERE key = ?1", vals![key]).await?.map(|r| r.str(0)))
     }
 
@@ -943,6 +966,41 @@ impl Db {
         Ok(())
     }
 
+    /// Insert or update a task and read it back (with its counters) in one round trip.
+    pub async fn save_task(&self, user_id: &str, t: &Task) -> AppResult<Task> {
+        let out = self
+            .pipeline(vec![
+                stmt(
+                    "INSERT INTO tasks (id, user_id, subject_id, title, notes, estimate, done, done_at, due, position, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+                             CASE WHEN ?10 > 0 THEN ?10 ELSE (SELECT COALESCE(MAX(position), 0) + 1 FROM tasks WHERE user_id = ?2) END, ?11)
+                     ON CONFLICT(id) DO UPDATE SET subject_id = excluded.subject_id, title = excluded.title, notes = excluded.notes,
+                       estimate = excluded.estimate, done = excluded.done, done_at = excluded.done_at, due = excluded.due,
+                       position = excluded.position
+                     WHERE tasks.user_id = excluded.user_id",
+                    vals![&t.id, user_id, &t.subject_id, &t.title, &t.notes, t.estimate, t.done, t.done_at, &t.due, t.position, t.created_at],
+                ),
+                stmt(&format!("SELECT {TASK_COLS} FROM tasks t WHERE t.user_id = ?1 AND t.id = ?2"), vals![user_id, &t.id]),
+            ])
+            .await?;
+        out[1].rows.first().map(task_from).ok_or(AppError::NotFound)
+    }
+
+    /// The signed-in user, their settings and whether this device gets push.
+    pub async fn me_bundle(&self, user_id: &str, token_id: &str) -> AppResult<(User, Settings, bool)> {
+        let out = self
+            .pipeline(vec![
+                stmt("SELECT id, username, created_at FROM users WHERE id = ?1", vals![user_id]),
+                stmt("SELECT json FROM settings WHERE user_id = ?1", vals![user_id]),
+                stmt("SELECT COUNT(*) FROM push_subscriptions WHERE user_id = ?1 AND token_id = ?2", vals![user_id, token_id]),
+            ])
+            .await?;
+        let user = out[0].rows.first().map(user_from).ok_or(AppError::NotFound)?;
+        let settings = out[1].rows.first().and_then(|r| serde_json::from_str(&r.str(0)).ok()).unwrap_or_default();
+        let push = out[2].rows.first().map(|r| r.i64(0) > 0).unwrap_or(false);
+        Ok((user, settings, push))
+    }
+
     pub async fn max_task_position(&self, user_id: &str) -> AppResult<f64> {
         Ok(self
             .query_one("SELECT COALESCE(MAX(position), 0) FROM tasks WHERE user_id = ?1", vals![user_id])
@@ -1063,20 +1121,12 @@ impl Db {
 
     // --- webhooks -----------------------------------------------------------
 
+    pub fn webhooks_stmt(user_id: &str) -> Stmt {
+        stmt("SELECT id, url, events, secret, enabled, created_at FROM webhooks WHERE user_id = ?1 ORDER BY created_at", vals![user_id])
+    }
+
     pub async fn list_webhooks(&self, user_id: &str) -> AppResult<Vec<Webhook>> {
-        Ok(self
-            .query("SELECT id, url, events, secret, enabled, created_at FROM webhooks WHERE user_id = ?1 ORDER BY created_at", vals![user_id])
-            .await?
-            .iter()
-            .map(|r| Webhook {
-                id: r.str(0),
-                url: r.str(1),
-                events: r.str(2).split(',').filter(|s| !s.is_empty()).map(String::from).collect(),
-                secret: r.str(3),
-                enabled: r.bool(4),
-                created_at: r.i64(5),
-            })
-            .collect())
+        Ok(self.pipeline(vec![Self::webhooks_stmt(user_id)]).await?.pop().map(|o| o.rows.iter().map(webhook_from).collect()).unwrap_or_default())
     }
 
     pub async fn insert_webhook(&self, user_id: &str, w: &Webhook) -> AppResult<()> {

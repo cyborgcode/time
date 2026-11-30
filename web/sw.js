@@ -1,7 +1,7 @@
 // Kairos service worker: offline app shell + push notifications whose
 // buttons ("Start break", "Skip", "+5 min") work without opening the app.
 
-const VERSION = 'kairos-v4';
+const VERSION = 'kairos-v5';
 const SHELL = [
   '/',
   '/index.html',
@@ -37,21 +37,30 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Network first (so updates land immediately), cache as offline fallback.
+// Stale-while-revalidate: answer from the device instantly, fetch the latest
+// version in the background for next time. The app opens in milliseconds,
+// online or not.
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
-  event.respondWith(
-    fetch(event.request)
-      .then((res) => {
-        if (res.ok) {
-          const copy = res.clone();
-          caches.open(VERSION).then((c) => c.put(event.request, copy));
-        }
-        return res;
-      })
-      .catch(async () => (await caches.match(event.request)) || (event.request.mode === 'navigate' ? caches.match('/index.html') : Response.error())),
-  );
+  event.respondWith((async () => {
+    const cache = await caches.open(VERSION);
+    const navigate = event.request.mode === 'navigate';
+    const cached = await cache.match(navigate ? '/index.html' : event.request, { ignoreSearch: navigate });
+    const network = fetch(event.request).then((res) => {
+      if (res.ok && res.type === 'basic') cache.put(navigate ? '/index.html' : event.request, res.clone());
+      return res;
+    });
+    if (cached) {
+      event.waitUntil(network.catch(() => {}));
+      return cached;
+    }
+    try {
+      return await network;
+    } catch {
+      return (await cache.match('/index.html')) || Response.error();
+    }
+  })());
 });
 
 // --- push --------------------------------------------------------------------

@@ -165,6 +165,7 @@ async fn login(State(app): State<AppState>, Json(c): Json<Credentials>) -> AppRe
 
 async fn logout(State(app): State<AppState>, auth: AuthUser) -> AppResult<StatusCode> {
     app.db.delete_token(&auth.user_id, &auth.token_id).await?;
+    auth::forget_tokens(&auth.user_id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -190,13 +191,13 @@ async fn change_password(State(app): State<AppState>, auth: AuthUser, Json(p): J
 }
 
 async fn me(State(app): State<AppState>, auth: AuthUser) -> AppResult<Json<Value>> {
-    let (user, _) = app.db.user_by_id(&auth.user_id).await?;
-    Ok(Json(json!({
-        "user": user,
-        "token_id": auth.token_id,
-        "settings": app.hub.settings(&auth.user_id).await?,
-        "push_enabled_here": app.db.has_push_for_token(&auth.user_id, &auth.token_id).await?,
-    })))
+    // One database round trip for everything the app needs at start.
+    let (user, stored, push) = app.db.me_bundle(&auth.user_id, &auth.token_id).await?;
+    let settings = match app.hub.mode() {
+        Mode::Persistent => app.hub.settings(&auth.user_id).await?,
+        Mode::Serverless => stored.sanitized(),
+    };
+    Ok(Json(json!({ "user": user, "token_id": auth.token_id, "settings": settings, "push_enabled_here": push })))
 }
 
 async fn list_devices(State(app): State<AppState>, auth: AuthUser) -> AppResult<Json<Value>> {
@@ -219,6 +220,7 @@ async fn create_device(State(app): State<AppState>, auth: AuthUser, Json(d): Jso
 
 async fn delete_device(State(app): State<AppState>, auth: AuthUser, Path(id): Path<String>) -> AppResult<StatusCode> {
     app.db.delete_token(&auth.user_id, &id).await?;
+    auth::forget_tokens(&auth.user_id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -423,13 +425,10 @@ async fn create_task(State(app): State<AppState>, auth: AuthUser, Json(mut t): J
     t.id = new_id();
     t.created_at = now_ms();
     t.done_at = if t.done { Some(t.created_at) } else { None };
-    if t.position == 0.0 {
-        t.position = app.db.max_task_position(&auth.user_id).await? + 1.0;
-    }
     check_task(&app, &auth.user_id, &mut t).await?;
-    app.db.upsert_task(&auth.user_id, &t).await?;
+    let saved = app.db.save_task(&auth.user_id, &t).await?;
     app.hub.notify_data(&auth.user_id, "tasks").await;
-    Ok(Json(app.db.get_task(&auth.user_id, &t.id).await?))
+    Ok(Json(saved))
 }
 
 async fn update_task(
@@ -446,7 +445,7 @@ async fn update_task(
         t.done_at = None;
     }
     check_task(&app, &auth.user_id, &mut t).await?;
-    app.db.upsert_task(&auth.user_id, &t).await?;
+    let saved = app.db.save_task(&auth.user_id, &t).await?;
     // Finishing the task you're focusing on clears it from the timer.
     if t.done {
         let snap = app.hub.snapshot(&auth.user_id).await?;
@@ -455,7 +454,7 @@ async fn update_task(
         }
     }
     app.hub.notify_data(&auth.user_id, "tasks").await;
-    Ok(Json(app.db.get_task(&auth.user_id, &id).await?))
+    Ok(Json(saved))
 }
 
 async fn delete_task(State(app): State<AppState>, auth: AuthUser, Path(id): Path<String>) -> AppResult<StatusCode> {

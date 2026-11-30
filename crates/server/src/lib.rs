@@ -23,9 +23,28 @@ pub mod hub;
 mod push;
 mod webhook;
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::Router;
+
+/// Hands a future to the host to finish after the response is sent (Vercel's
+/// `waitUntil`). Installed per request by the Vercel function.
+pub type Background = Arc<dyn Fn(Pin<Box<dyn Future<Output = ()> + Send>>) + Send + Sync>;
+
+tokio::task_local! {
+    pub static BACKGROUND: Background;
+}
+
+/// Run bookkeeping (block records, push, webhooks…) after replying when the
+/// host supports it, so buttons don't wait for it; otherwise run it now.
+pub(crate) async fn after_response(fut: impl Future<Output = ()> + Send + 'static) {
+    match BACKGROUND.try_with(|spawn| spawn.clone()) {
+        Ok(spawn) => spawn(Box::pin(fut)),
+        Err(_) => fut.await,
+    }
+}
 
 pub use hub::Mode;
 

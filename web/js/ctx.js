@@ -49,30 +49,30 @@ export function applyTheme() {
   document.documentElement.dataset.theme = t;
 }
 
-export async function loadSubjects() {
-  store.subjects = await api.get('/api/subjects');
-  return store.subjects;
+/**
+ * Stale-while-revalidate: answer from the device at once when we have a copy,
+ * fetch the server's version in the background and announce it ('fresh') if
+ * it differs, so views redraw. Screens never wait for the network.
+ */
+function swr(path, key, kind) {
+  const cached = api.cached(path);
+  const network = api.get(path).then((value) => {
+    const changed = JSON.stringify(value) !== JSON.stringify(store[key]);
+    store[key] = value;
+    if (changed && cached !== undefined) api.emit('fresh', kind);
+    return value;
+  });
+  if (cached === undefined) return network;
+  network.catch(() => {});
+  store[key] = cached;
+  return Promise.resolve(cached);
 }
 
-export async function loadTasks() {
-  store.tasks = await api.get('/api/tasks');
-  return store.tasks;
-}
-
-export async function loadExams() {
-  store.exams = await api.get('/api/exams');
-  return store.exams;
-}
-
-export async function loadDistractions() {
-  store.distractions = await api.get('/api/distractions');
-  return store.distractions;
-}
-
-export async function loadSummary() {
-  store.summary = await api.get('/api/stats/summary');
-  return store.summary;
-}
+export const loadSubjects = () => swr('/api/subjects', 'subjects', 'subjects');
+export const loadTasks = () => swr('/api/tasks', 'tasks', 'tasks');
+export const loadExams = () => swr('/api/exams', 'exams', 'exams');
+export const loadDistractions = () => swr('/api/distractions', 'distractions', 'distractions');
+export const loadSummary = () => swr('/api/stats/summary', 'summary', 'summary');
 
 export function subjectById(id) {
   return store.subjects.find((s) => s.id === id);

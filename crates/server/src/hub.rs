@@ -52,6 +52,7 @@ pub struct Snapshot {
 }
 
 /// Delayed wake-ups through Upstash QStash (serverless mode).
+#[derive(Clone)]
 pub struct Waker {
     pub qstash_url: String,
     pub token: String,
@@ -239,9 +240,14 @@ impl Hub {
         match self.mode {
             Mode::Persistent => self.broadcast(user_id, json!({ "type": "data", "kind": kind, "server_time": now_ms() })),
             Mode::Serverless => {
-                if let Err(e) = self.db.bump_data_version(user_id).await {
-                    tracing::warn!("bumping data version: {e:?}");
-                }
+                // Other devices learn about it on their next poll; no need to wait.
+                let (db, user) = (self.db.clone(), user_id.to_string());
+                crate::after_response(async move {
+                    if let Err(e) = db.bump_data_version(&user).await {
+                        tracing::warn!("bumping data version: {e:?}");
+                    }
+                })
+                .await;
             }
         }
     }
@@ -334,7 +340,9 @@ impl Hub {
         Err(AppError::Conflict("the timer is busy, try again".into()))
     }
 
-    /// Persist blocks, deliver to devices, notify, run webhooks, schedule the next wake-up.
+    /// Deliver the new state to devices, then do the bookkeeping (block
+    /// records, daily goal, push, webhooks, next wake-up). Serverless, the
+    /// bookkeeping runs after the reply so buttons never wait for it.
     #[allow(clippy::too_many_arguments)]
     async fn after_change(
         &self,
@@ -347,111 +355,35 @@ impl Hub {
         scheduled: Option<Option<i64>>,
     ) {
         let events: Vec<Event> = clock.iter().chain(user.iter()).cloned().collect();
-        let mut blocks = Vec::new();
-        let mut focus_added = 0;
-        for e in &events {
-            if let Event::BlockEnded { record, reason } = e {
-                let reason = serde_json::to_value(reason).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-                blocks.push(Db::insert_block_stmt(user_id, record, &reason));
-                if record.phase == Phase::Pomodoro {
-                    focus_added += record.focus_ms;
-                }
-            }
-        }
-        if !blocks.is_empty() {
-            if let Err(e) = self.db.pipeline(blocks).await {
-                tracing::error!("saving blocks: {e:?}");
-            }
-        }
-        let goal_reached = if focus_added > 0 { self.check_goal(user_id, settings, focus_added, now).await } else { None };
-
         let snapshot = snapshot_of(state, settings, now);
-        if self.mode == Mode::Persistent {
+        let tx = if self.mode == Mode::Persistent {
             let public: Vec<&Event> = events.iter().filter(|e| !matches!(e, Event::BlockEnded { .. })).collect();
             self.broadcast(user_id, json!({ "type": "state", "snapshot": snapshot, "events": public, "server_time": now }));
-            if let Some(streak) = goal_reached {
-                self.broadcast(user_id, json!({ "type": "goal_reached", "streak": streak, "server_time": now }));
-            }
             self.wake.notify_one();
-        }
-
-        // Serverless: make sure something wakes us at the next deadline.
-        if let (Some(waker), Some(scheduled)) = (&self.waker, scheduled) {
-            if let Some(deadline) = state.next_deadline(settings) {
-                if scheduled != Some(deadline) {
-                    match waker.schedule(&self.http, user_id, deadline).await {
-                        Ok(()) => {
-                            let _ = self.db.set_scheduled(user_id, deadline).await;
-                        }
-                        Err(e) => tracing::warn!("scheduling wake-up: {e:#}"),
-                    }
-                }
-            }
-        }
-
-        // Only time passing triggers push: whoever pressed a button is looking at a screen.
-        let notification = compose_notification(&clock, state, settings);
-        let goal_note = goal_reached.map(|streak| Notification {
-            title: "Daily goal reached 🎯".into(),
-            body: if streak > 1 { format!("{streak}-day streak — keep it going!") } else { "Great work today!".into() },
-            tag: "kairos-goal".into(),
-            kind: "goal_reached".into(),
-            ..Default::default()
-        });
-        let hooks = self.db.list_webhooks(user_id).await.unwrap_or_default();
-        let mut hook_events: Vec<(String, serde_json::Value)> =
-            events.iter().map(|e| (e.name().to_string(), serde_json::to_value(e).unwrap_or_default())).collect();
-        if let Some(streak) = goal_reached {
-            hook_events.push(("goal_reached".into(), json!({ "type": "goal_reached", "streak": streak })));
-        }
-        let push = self.push.clone();
-        let db = self.db.clone();
-        let http = self.http.clone();
-        let user = user_id.to_string();
-        let effects = async move {
-            if let Some(n) = notification {
-                push.send_to_user(&db, &user, &n).await;
-            }
-            if let Some(n) = goal_note {
-                push.send_to_user(&db, &user, &n).await;
-            }
-            for (name, data) in hook_events {
-                for hook in hooks.iter().filter(|h| webhook::matches(h, &name)) {
-                    let payload = json!({ "event": name, "at": now, "data": data, "snapshot": snapshot });
-                    if let Err(e) = webhook::deliver(&http, hook, &payload).await {
-                        tracing::warn!("webhook {} failed: {e:#}", hook.url);
-                    }
-                }
-            }
-        };
-        match self.mode {
-            // A long-running process can finish this in the background...
-            Mode::Persistent => {
-                tokio::spawn(effects);
-            }
-            // ...a serverless function is frozen after responding, so finish first.
-            Mode::Serverless => effects.await,
-        }
-    }
-
-    /// Returns the current streak if this block pushed today over the goal.
-    async fn check_goal(&self, user_id: &str, settings: &Settings, added_ms: i64, now: i64) -> Option<u32> {
-        let goal = settings.daily_goal_mins as i64 * MINUTE;
-        if goal <= 0 {
-            return None;
-        }
-        let tz = settings.tz();
-        let today = stats::local_date(now, tz);
-        let from = today - chrono::Duration::days(400);
-        let (start, end) = stats::range_bounds(from, today, tz);
-        let rows = self.db.blocks_between(user_id, start, end).await.ok()?;
-        let records: Vec<_> = rows.into_iter().map(|r| r.record).collect();
-        let daily = stats::daily_focus(&records, tz);
-        let total = daily.get(&today).copied().unwrap_or(0);
-        if total >= goal && total - added_ms < goal {
-            Some(stats::streaks(&daily, goal, today).current)
+            self.lock().get(user_id).map(|c| c.tx.clone())
         } else {
             None
+        };
+        let effects = Effects {
+            db: self.db.clone(),
+            push: self.push.clone(),
+            http: self.http.clone(),
+            waker: self.waker.clone(),
+            tx,
+            user: user_id.to_string(),
+            state: state.clone(),
+            settings: settings.clone(),
+            snapshot,
+            clock,
+            events,
+            now,
+            scheduled,
+        };
+        match self.mode {
+            Mode::Persistent => {
+                tokio::spawn(effects.run());
+            }
+            Mode::Serverless => crate::after_response(effects.run()).await,
         }
     }
 
@@ -491,6 +423,120 @@ impl Hub {
                 _ = self.wake.notified() => {}
             }
         }
+    }
+}
+
+/// Everything that follows a state change but nobody needs to wait for.
+struct Effects {
+    db: Db,
+    push: Arc<Push>,
+    http: reqwest::Client,
+    waker: Option<Waker>,
+    tx: Option<broadcast::Sender<Arc<str>>>,
+    user: String,
+    state: TimerState,
+    settings: Settings,
+    snapshot: Snapshot,
+    clock: Vec<Event>,
+    events: Vec<Event>,
+    now: i64,
+    scheduled: Option<Option<i64>>,
+}
+
+impl Effects {
+    async fn run(self) {
+        let Effects { db, push, http, waker, tx, user, state, settings, snapshot, clock, events, now, scheduled } = self;
+
+        // Block records and the user's webhooks in one round trip.
+        let mut stmts = Vec::new();
+        let mut focus_added = 0;
+        for e in &events {
+            if let Event::BlockEnded { record, reason } = e {
+                let reason = serde_json::to_value(reason).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+                stmts.push(Db::insert_block_stmt(&user, record, &reason));
+                if record.phase == Phase::Pomodoro {
+                    focus_added += record.focus_ms;
+                }
+            }
+        }
+        let n_blocks = stmts.len();
+        stmts.push(Db::webhooks_stmt(&user));
+        let hooks = match db.pipeline(stmts).await {
+            Ok(out) => out[n_blocks].rows.iter().map(crate::db::webhook_from).collect(),
+            Err(e) => {
+                tracing::error!("saving blocks: {e:?}");
+                Vec::new()
+            }
+        };
+
+        // Serverless: make sure something wakes us at the next deadline.
+        if let (Some(waker), Some(scheduled)) = (&waker, scheduled) {
+            if let Some(deadline) = state.next_deadline(&settings) {
+                if scheduled != Some(deadline) {
+                    match waker.schedule(&http, &user, deadline).await {
+                        Ok(()) => {
+                            let _ = db.set_scheduled(&user, deadline).await;
+                        }
+                        Err(e) => tracing::warn!("scheduling wake-up: {e:#}"),
+                    }
+                }
+            }
+        }
+
+        let goal_reached = if focus_added > 0 { check_goal(&db, &user, &settings, focus_added, now).await } else { None };
+        if let (Some(streak), Some(tx)) = (goal_reached, &tx) {
+            let _ = tx.send(Arc::from(json!({ "type": "goal_reached", "streak": streak, "server_time": now }).to_string()));
+        }
+
+        // Only time passing triggers push: whoever pressed a button is looking at a screen.
+        if let Some(n) = compose_notification(&clock, &state, &settings) {
+            push.send_to_user(&db, &user, &n).await;
+        }
+        if let Some(streak) = goal_reached {
+            let n = Notification {
+                title: "Daily goal reached 🎯".into(),
+                body: if streak > 1 { format!("{streak}-day streak — keep it going!") } else { "Great work today!".into() },
+                tag: "kairos-goal".into(),
+                kind: "goal_reached".into(),
+                ..Default::default()
+            };
+            push.send_to_user(&db, &user, &n).await;
+        }
+
+        let mut hook_events: Vec<(String, serde_json::Value)> =
+            events.iter().map(|e| (e.name().to_string(), serde_json::to_value(e).unwrap_or_default())).collect();
+        if let Some(streak) = goal_reached {
+            hook_events.push(("goal_reached".into(), json!({ "type": "goal_reached", "streak": streak })));
+        }
+        for (name, data) in hook_events {
+            for hook in hooks.iter().filter(|h| webhook::matches(h, &name)) {
+                let payload = json!({ "event": name, "at": now, "data": data, "snapshot": snapshot });
+                if let Err(e) = webhook::deliver(&http, hook, &payload).await {
+                    tracing::warn!("webhook {} failed: {e:#}", hook.url);
+                }
+            }
+        }
+    }
+}
+
+/// Returns the current streak if this block pushed today over the goal.
+async fn check_goal(db: &Db, user_id: &str, settings: &Settings, added_ms: i64, now: i64) -> Option<u32> {
+    let goal = settings.daily_goal_mins as i64 * MINUTE;
+    if goal <= 0 {
+        return None;
+    }
+    let tz = settings.tz();
+    let today = stats::local_date(now, tz);
+    let from = today - chrono::Duration::days(400);
+    let (start, end) = stats::range_bounds(from, today, tz);
+    let rows = db.blocks_between(user_id, start, end).await.ok()?;
+    let records: Vec<_> = rows.into_iter().map(|r| r.record).collect();
+    let daily = stats::daily_focus(&records, tz);
+    let total = daily.get(&today).copied().unwrap_or(0);
+    if total >= goal && total - added_ms < goal {
+        Some(stats::streaks(&daily, goal, today).current)
+    } else {
+        None
     }
 }
 

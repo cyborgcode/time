@@ -79,6 +79,7 @@ export class Client extends EventTarget {
     this.pollTimer = null;
     this.tickTimer = null;
     this.engine = null;
+    this.ids = {}; // temporary id → real id, once synced
     this.ready = Engine.load().then((e) => {
       this.engine = e;
       this.catchUp();
@@ -179,9 +180,35 @@ export class Client extends EventTarget {
     return type.includes('json') ? res.json() : res.text();
   }
 
-  /** GETs fall back to the last good answer; changes are queued when offline. */
+  /** The last good answer for a GET, instantly (undefined if never fetched). */
+  cached(path) {
+    return read(GET_PREFIX + path, undefined);
+  }
+
+  /** Does the outbox still hold changes to the list behind `path`? */
+  pendingFor(path) {
+    const p = path.split('?')[0];
+    return this.queue.some((q) => q.kind === 'http'
+      && (q.path === p || q.path.startsWith(`${p}/`) || (p === '/api/me' && q.path === '/api/settings')));
+  }
+
+  swapIds(value) {
+    if (!Object.keys(this.ids).length) return value;
+    let s = JSON.stringify(value);
+    for (const [tmp, real] of Object.entries(this.ids)) s = s.split(tmp).join(real);
+    return JSON.parse(s);
+  }
+
+  /**
+   * GETs: network, falling back to the last good answer (and skipping the
+   * network while our own changes to that list are still syncing).
+   * Changes to lists and settings are applied locally at once and synced in
+   * the background, online or not.
+   */
   async request(method, path, body) {
     if (method === 'GET') {
+      const cached = read(GET_PREFIX + path, undefined);
+      if (cached !== undefined && this.pendingFor(path)) return cached;
       try {
         const data = await this.fetchJson('GET', path);
         if (CACHEABLE_GET.test(path)) write(GET_PREFIX + path, data);
@@ -193,16 +220,8 @@ export class Client extends EventTarget {
       }
     }
     const queueable = COLLECTIONS.test(path.split('?')[0]) || path === '/api/settings' || /^\/api\/blocks\/[^/]+$/.test(path);
-    if (queueable && (this.queue.length || !this.online)) {
-      // Keep order: if anything is waiting, queue behind it.
-      return this.enqueueRequest(method, path, body);
-    }
-    try {
-      return await this.fetchJson(method, path, body);
-    } catch (e) {
-      if (e instanceof OfflineError && queueable) return this.enqueueRequest(method, path, body);
-      throw e;
-    }
+    if (queueable) return this.enqueueRequest(method, this.swapIds(path), this.swapIds(body));
+    return this.fetchJson(method, path, body);
   }
 
   get(path) { return this.request('GET', path); }
@@ -240,6 +259,8 @@ export class Client extends EventTarget {
       result = { ...(this.settings || {}), ...body };
       this.settings = result;
       write(GET_PREFIX + '/api/settings', result);
+      const me = read(GET_PREFIX + '/api/me', null);
+      if (me) write(GET_PREFIX + '/api/me', { ...me, settings: result });
       if (this.engine && this.snapshot) {
         try {
           const r = this.engine.applySettings(this.snapshot.state, result, this.now());
@@ -314,6 +335,7 @@ export class Client extends EventTarget {
         this.setLocal(this.engine.apply(this.snapshot.state, this.settings, cmd, at), []);
       } catch {}
     }
+    cmd = this.swapIds(cmd);
     if (this.queue.length || !this.online) {
       this.queue.push({ kind: 'timer', cmd: { ...cmd, at } });
       this.saveQueue();
@@ -339,37 +361,38 @@ export class Client extends EventTarget {
   async flushQueue() {
     if (this.flushing || !this.queue.length || !this.token) return;
     this.flushing = true;
-    const ids = {};
-    const swap = (v) => {
-      let s = JSON.stringify(v);
-      for (const [tmp, real] of Object.entries(ids)) s = s.split(tmp).join(real);
-      return s === undefined ? undefined : JSON.parse(s);
-    };
-    let synced = false;
+    let timerSynced = false;
+    const kinds = new Set();
     while (this.queue.length) {
-      const item = swap(this.queue[0]);
+      const item = this.swapIds(this.queue[0]);
       try {
         if (item.kind === 'timer') {
           await this.fetchJson('POST', '/api/timer', item.cmd);
+          timerSynced = true;
         } else {
           const res = await this.fetchJson(item.method, item.path, item.body);
-          if (item.tmpId && res?.id) ids[item.tmpId] = res.id;
+          if (item.tmpId && res?.id) this.ids[item.tmpId] = res.id;
+          const m = item.path.match(/^\/api\/([a-z]+)/);
+          if (m) kinds.add(m[1]);
         }
-        synced = true;
       } catch (e) {
         if (e instanceof OfflineError) break; // still offline: try again later
-        // The server refused it (deleted meanwhile, invalid…): drop it.
+        // The server refused it (deleted meanwhile, invalid…): drop it, say so.
+        this.emit('syncerror', e.message);
+        if (item.kind === 'http') kinds.add('*');
       }
       this.queue.shift();
-      if (Object.keys(ids).length) this.queue = this.queue.map(swap);
+      this.queue = this.queue.map((q) => this.swapIds(q));
       this.saveQueue();
     }
     this.flushing = false;
-    if (synced && !this.queue.length) {
+    if (this.queue.length) return;
+    if (timerSynced) {
       this.resync = true;
       await this.refresh();
-      this.emit('data', '*');
     }
+    // Pull the server's version of what we changed (real ids, counters).
+    for (const kind of kinds) this.emit('data', kind === 'settings' ? '*' : kind);
   }
 
   async refresh() {
