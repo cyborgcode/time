@@ -32,6 +32,12 @@
     (function () {
       var root = document.documentElement;
       var set = function () { root.style.setProperty('--app-height', window.innerHeight + 'px'); };
+      // A computer (mouse or trackpad, wide window) gets the desktop layout,
+      // e.g. when the GNOME extension opens Kairos in the browser.
+      var desktop = matchMedia('(hover: hover) and (pointer: fine) and (min-width: 900px)');
+      var layout = function () { root.dataset.layout = desktop.matches ? 'desktop' : 'mobile'; };
+      layout();
+      if (desktop.addEventListener) desktop.addEventListener('change', layout); else desktop.addListener(layout);
       set();
       addEventListener('resize', set);
       addEventListener('pageshow', set);

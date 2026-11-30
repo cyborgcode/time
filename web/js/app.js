@@ -41,9 +41,12 @@ async function boot() {
       if (e.data?.type === 'snapshot') api.applySnapshot(e.data.snapshot, [], e.data.snapshot.server_time, true);
     });
   }
-  // A native-app feel on iPhone: no pinch / double-tap zoom.
-  for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
-    document.addEventListener(type, (e) => e.preventDefault(), { passive: false });
+  // A native-app feel on phones: no pinch / double-tap zoom. Computers keep
+  // their usual zoom (trackpad pinch in Safari fires these events too).
+  if (!matchMedia('(hover: hover) and (pointer: fine)').matches) {
+    for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
+      document.addEventListener(type, (e) => e.preventDefault(), { passive: false });
+    }
   }
   preventBounce();
   document.addEventListener('pointerdown', () => sound.unlock(), { capture: true });

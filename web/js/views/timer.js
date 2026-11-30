@@ -23,6 +23,7 @@ export function renderTimer(root) {
     bars: h('div', { class: 'session-bars' }),
     bar,
     controls: h('div', { class: 'timer-controls' }),
+    hint: h('div', { class: 'kbd-hint' }),
     key: null,
   };
   clear(root,
@@ -32,6 +33,7 @@ export function renderTimer(root) {
         svg('svg', { viewBox: '0 0 340 340' }, svg('circle', { cx: 170, cy: 170, r: R, class: 'ring-track', fill: 'none', 'stroke-width': 5 }), bar),
         h('div', { class: 'dial-center' }, refs.time, refs.bars, refs.caption)),
       refs.controls,
+      refs.hint, // keyboard shortcuts, shown on computers
     ));
   instances.add(refs);
   update(refs, true);
@@ -144,6 +146,7 @@ function renderStatic(refs, snap, t) {
   clear(refs.controls, rewind, main, skip);
 
   if (refs.compact) return;
+  setHint(refs, [['Space', s.status === 'running' ? 'Pause' : 'Start'], ['S', 'Skip'], ['R', 'Rewind'], ['C', 'Compact']]);
 
   const captions = {
     stopped: '',
@@ -172,6 +175,10 @@ function updateBars(refs, snap, t) {
     }
     bars[i].firstChild.style.width = `${Math.max(0, Math.min(1, fill)) * 100}%`;
   }
+}
+
+function setHint(refs, keys) {
+  clear(refs.hint, keys.map(([key, label]) => h('span', {}, h('kbd', {}, key), label)));
 }
 
 const LAP_MS = 60000;
@@ -239,6 +246,7 @@ function renderInfinite(refs, snap) {
   const spacer = h('button', { class: refs.compact ? 'icon' : 'side', tabindex: -1, 'aria-hidden': 'true', style: { visibility: 'hidden' } }, icon('stop', refs.compact ? '' : 'lg'));
   clear(refs.controls, refs.compact ? null : spacer, main, stop);
   if (refs.compact) return;
+  setHint(refs, [['Space', s.status === 'stopped' ? 'Start' : onBreak ? 'Back to work' : 'Take a break'], ['X', 'Stop'], ['C', 'Compact']]);
   refs.bars.hidden = true;
   clear(refs.bars);
 }
