@@ -87,27 +87,31 @@ function update(refs, force) {
   const infinite = isInfinite(snap);
   refs.time.classList.toggle('paused', s.status === 'paused');
 
-  let left; // share of the ring drawn, from 12 o'clock
-  let fill; // compact progress bar
   if (infinite) {
-    // Big number: the stopwatch that is running (work or break); the ring
-    // shows how much of the session was active.
+    // Big number: the stopwatch that is running (work or break).
     const tot = sessionTotals(snap, t);
     const onBreak = s.phase !== 'pomodoro' && s.status !== 'stopped';
-    refs.time.textContent = fmtClock(onBreak ? tot.rest : tot.active);
-    left = tot.total ? tot.active / tot.total : 1;
-    fill = tot.total ? left : 0;
+    const shown = onBreak ? tot.rest : tot.active;
+    refs.time.textContent = fmtClock(shown);
     if (!refs.compact) {
-      refs.caption.textContent = onBreak ? `Active ${fmtClock(tot.active)}` : tot.rest ? `Break ${fmtClock(tot.rest)}` : '';
+      const share = tot.total ? Math.round((tot.active / tot.total) * 100) : 100;
+      refs.caption.textContent = onBreak ? `Active ${fmtClock(tot.active)}`
+        : tot.rest ? `Break ${fmtClock(tot.rest)} · ${share}% active` : '';
     }
+    // The stroke sweeps round once a minute, like a stopwatch hand: it draws
+    // itself clockwise from 12 o'clock, then its tail follows it round.
+    const laps = s.status === 'stopped' ? null : shown / LAP_MS;
+    setStroke(refs, laps, `${s.status === 'stopped' ? 'stopped' : s.phase}`);
   } else {
     // The dark arc shows the time that is left; it starts full at 12 o'clock.
     refs.time.textContent = fmtClock(t.display);
-    left = s.status === 'stopped' ? 1 : 1 - t.progress;
-    fill = s.status === 'stopped' ? 0 : t.progress;
+    const left = s.status === 'stopped' ? 1 : 1 - t.progress;
+    if (refs.compact) refs.progress.style.width = `${(s.status === 'stopped' ? 0 : t.progress) * 100}%`;
+    else {
+      refs.bar.classList.remove('lap');
+      setRing(refs, C * (1 - Math.max(0, Math.min(1, left))), 'countdown', false);
+    }
   }
-  if (refs.compact) refs.progress.style.width = `${fill * 100}%`;
-  else refs.bar.setAttribute('stroke-dashoffset', String(C * (1 - Math.max(0, Math.min(1, left)))));
 
   const key = `${infinite}|${s.status}|${s.phase}|${s.version}|${snap.cycles}|${s.open_ended}`;
   if (!force && key === refs.key) {
@@ -167,6 +171,51 @@ function updateBars(refs, snap, t) {
       fill = t.countUp ? Math.min(1, t.elapsed / ((store.settings?.pomodoro_secs || 1500) * 1000)) : t.progress;
     }
     bars[i].firstChild.style.width = `${Math.max(0, Math.min(1, fill)) * 100}%`;
+  }
+}
+
+const LAP_MS = 60000;
+
+/**
+ * Infinite mode's stopwatch stroke. With the ring's dash pattern (one ring
+ * drawn, one ring of gap), an offset of C·(1 − laps) draws the arc during even
+ * laps and erases it from the tail during odd ones, so it only ever moves
+ * clockwise. `laps` null: stopped, full ring.
+ */
+function setStroke(refs, laps, segment) {
+  // Jumps (switching work ⇄ break, coming back to the app) are set at once
+  // instead of spinning through every lap in between.
+  const jump = segment !== refs.segment || laps == null || refs.laps == null || laps < refs.laps || laps - refs.laps > 0.25;
+  refs.laps = laps;
+  if (refs.compact) {
+    const lap = laps == null ? 0 : Math.floor(laps);
+    const p = laps == null ? 0 : laps - lap;
+    const erasing = lap % 2 === 1;
+    const bar = refs.progress;
+    const wrap = refs.erasing && !erasing; // erased → starts drawing again
+    refs.erasing = erasing;
+    refs.segment = segment;
+    if (jump || wrap) bar.style.transition = 'none';
+    bar.style.marginLeft = `${erasing ? p * 100 : 0}%`;
+    bar.style.width = `${(erasing ? 1 - p : p) * 100}%`;
+    if (jump || wrap) {
+      getComputedStyle(bar).width; // apply without animating
+      bar.style.transition = '';
+    }
+    return;
+  }
+  refs.bar.classList.add('lap'); // keeps up with the digits
+  setRing(refs, laps == null ? 0 : C * (1 - laps), segment, jump);
+}
+
+function setRing(refs, offset, segment, jump) {
+  const instant = jump || segment !== refs.segment;
+  refs.segment = segment;
+  if (instant) refs.bar.style.transition = 'none';
+  refs.bar.setAttribute('stroke-dashoffset', String(offset));
+  if (instant) {
+    getComputedStyle(refs.bar).strokeDashoffset; // apply without animating
+    refs.bar.style.transition = '';
   }
 }
 

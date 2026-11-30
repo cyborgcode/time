@@ -208,11 +208,19 @@ class KairosIndicator extends PanelMenu.Button {
         this._statusItem.label.text = cycles ? `Pomodoro ${Math.min(done + (s.phase === 'pomodoro' && active ? 1 : 0), cycles) || 1} of ${cycles} · ${s.session.pomodoros} done this session` : `${s.session.pomodoros} done this session`;
         this._statusItem.visible = !infinite && (s.status !== 'stopped' || s.session.pomodoros > 0);
 
-        if (infinite) {
-            // The ring and bar show how much of the session was active.
-            const share = totals.total ? totals.active / totals.total : 1;
-            this._progress = totals.total ? share : 0;
-            this._left = share;
+        this._from = 0; // where the arc / bar starts (0 = 12 o'clock / left edge)
+        if (infinite && s.status !== 'stopped') {
+            // A stopwatch stroke, once round a minute: it draws itself
+            // clockwise, then its tail follows it round.
+            const laps = (onBreak ? totals.rest : totals.active) / 60000;
+            const lap = Math.floor(laps);
+            const p = laps - lap;
+            this._from = lap % 2 ? p : 0;
+            this._left = lap % 2 ? 1 : p;
+            this._progress = this._left;
+        } else if (infinite) {
+            this._progress = 0;
+            this._left = 1;
         } else {
             this._progress = s.status === 'stopped' ? 0 : t.progress;
             this._left = s.status === 'stopped' ? 1 : 1 - t.progress;
@@ -256,10 +264,11 @@ class KairosIndicator extends PanelMenu.Button {
         cr.setSourceRGBA(...rgba(fg, 0.3));
         cr.arc(w / 2, h / 2, r, 0, 2 * Math.PI);
         cr.stroke();
+        const from = this._from ?? 0;
         const left = this._left ?? 1;
-        if (this._client.snapshot && left > 0) {
+        if (this._client.snapshot && left > from) {
             cr.setSourceRGBA(...rgba(fg));
-            cr.arc(w / 2, h / 2, r, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * Math.min(1, left));
+            cr.arc(w / 2, h / 2, r, -Math.PI / 2 + 2 * Math.PI * from, -Math.PI / 2 + 2 * Math.PI * Math.min(1, left));
             cr.stroke();
         }
         if (this._paused) {
@@ -287,10 +296,14 @@ class KairosIndicator extends PanelMenu.Button {
         rounded(w);
         cr.fill();
         const p = this._progress ?? 0;
-        if (p > 0) {
+        const from = this._from ?? 0;
+        if (p > from) {
             cr.setSourceRGBA(...rgba(fg));
-            rounded(Math.max(h, w * Math.min(1, p)));
+            cr.save();
+            cr.translate(Math.min(w - h, w * from), 0);
+            rounded(Math.max(h, w * (Math.min(1, p) - from)));
             cr.fill();
+            cr.restore();
         }
         cr.$dispose();
     }

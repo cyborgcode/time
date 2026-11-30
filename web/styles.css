@@ -402,10 +402,14 @@ dialog.alert h3 { font-size: 20px; }
 body { transition: background-color .4s ease, color .4s ease; }
 .headerbar, .card, .boxed-list, .prefs-sidebar { transition: background-color .4s ease, color .4s ease, border-color .4s ease; }
 .ring-bar { transition: stroke-dashoffset .9s linear, stroke .4s ease; }
+/* Infinite mode's stopwatch stroke moves with each 250 ms update, without lag. */
+.ring-bar.lap { transition: stroke-dashoffset .25s linear, stroke .4s ease; }
 .ring-track { transition: stroke .4s ease; }
 .timer-title, .state-caption { transition: color .4s ease; }
 .time { transition: color .4s ease, opacity .3s ease; }
-.progress i, .compact-progress i { transition: width .6s var(--ease-out); }
+.progress i { transition: width .6s var(--ease-out); }
+/* Updated 4× a second: linear keeps the moving edges steady. */
+.compact-progress i { transition: width .3s linear, margin-left .3s linear; }
 
 /* Buttons give a little under the finger. */
 button:not(:disabled):active { transform: scale(.96); }
