@@ -1,9 +1,25 @@
-// Talks to the Kairos server: REST for actions, a WebSocket for live state,
-// a clock offset so every device shows the same second, and an offline queue
-// that replays button presses (with the time they happened) once back online.
+// Talks to the Kairos server, offline-first.
+//
+// * The last timer state, settings and lists are cached on the device, so the
+//   app opens and works without a connection.
+// * The timer engine runs locally (Rust → WebAssembly, see engine.js): button
+//   presses show instantly and, offline, blocks end and breaks start exactly as
+//   they would on the server.
+// * Every change goes into an outbox stamped with the time it happened and is
+//   replayed in order when the server is reachable again. Items created offline
+//   get temporary ids that are swapped for the real ones during the replay.
+// * Online, live updates come over a WebSocket (self-hosted) or by polling
+//   /api/sync (serverless hosts such as Vercel).
+
+import { Engine } from './engine.js';
 
 const TOKEN_KEY = 'kairos.token';
-const QUEUE_KEY = 'kairos.queue';
+const OUTBOX_KEY = 'kairos.queue';
+const CACHE_KEY = 'kairos.cache';
+const GET_PREFIX = 'kairos.get:';
+
+const CACHEABLE_GET = /^\/api\/(config|me|settings|subjects|tasks|exams|distractions|stats|stats\/summary|blocks|devices|webhooks)(\?|$)/;
+const COLLECTIONS = /^\/api\/(tasks|subjects|exams|distractions)(?:\/([^/?]+))?$/;
 
 export class ApiError extends Error {
   constructor(status, message) {
@@ -12,25 +28,67 @@ export class ApiError extends Error {
   }
 }
 
+export class OfflineError extends Error {
+  constructor() {
+    super('You are offline — this needs a connection');
+    this.offline = true;
+  }
+}
+
+function read(key, fallback) {
+  try {
+    const v = localStorage.getItem(key);
+    return v ? JSON.parse(v) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function write(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Storage full: drop cached GET responses and retry once.
+    Object.keys(localStorage).filter((k) => k.startsWith(GET_PREFIX)).forEach((k) => localStorage.removeItem(k));
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
+  }
+}
+
+function tmpId() {
+  return `tmp_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+}
+
 export class Client extends EventTarget {
   constructor() {
     super();
     this.token = localStorage.getItem(TOKEN_KEY);
-    this.offset = 0; // server_time - local time
-    this.snapshot = null;
-    this.settings = null;
+    const cache = read(CACHE_KEY, {});
+    this.offset = cache.offset || 0; // server_time - local time
+    this.snapshot = cache.snapshot || null;
+    this.settings = cache.settings || null;
+    this.serverVersion = cache.serverVersion || 0;
+    this.queue = read(OUTBOX_KEY, []);
     this.online = false;
+    this.resync = true; // next server state replaces ours silently
+    this.flushing = false;
     this.ws = null;
     this.retry = 0;
-    this.queue = JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]');
-    // 'websocket' (self-hosted) or 'poll' (serverless hosts such as Vercel).
-    this.realtime = 'websocket';
+    this.realtime = cache.realtime || 'websocket';
     this.dataVersion = null;
     this.settingsKey = null;
     this.pollTimer = null;
+    this.tickTimer = null;
+    this.engine = null;
+    this.ready = Engine.load().then((e) => {
+      this.engine = e;
+      this.catchUp();
+    }).catch(() => {});
+
     window.addEventListener('online', () => this.connect());
+    window.addEventListener('offline', () => this.setOnline(false));
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState !== 'visible' || !this.token) return;
+      this.catchUp(true);
       if (this.realtime === 'poll') this.pollNow();
       else if (!this.ws || this.ws.readyState > 1) this.connect();
       else this.ping();
@@ -39,10 +97,19 @@ export class Client extends EventTarget {
 
   setRealtime(mode) {
     this.realtime = mode === 'poll' ? 'poll' : 'websocket';
+    this.persist();
+  }
+
+  setSettings(settings) {
+    if (settings) {
+      this.settings = settings;
+      this.persist();
+    }
   }
 
   now() {
-    return Date.now() + this.offset;
+    // Whole milliseconds: the engine and the server use integer timestamps.
+    return Math.round(Date.now() + this.offset);
   }
 
   emit(type, detail) {
@@ -51,20 +118,51 @@ export class Client extends EventTarget {
 
   setToken(token) {
     this.token = token;
-    if (token) localStorage.setItem(TOKEN_KEY, token);
-    else localStorage.removeItem(TOKEN_KEY);
+    if (token) {
+      localStorage.setItem(TOKEN_KEY, token);
+    } else {
+      localStorage.removeItem(TOKEN_KEY);
+      // Signing out forgets everything cached for this account.
+      [CACHE_KEY, OUTBOX_KEY].forEach((k) => localStorage.removeItem(k));
+      Object.keys(localStorage).filter((k) => k.startsWith(GET_PREFIX)).forEach((k) => localStorage.removeItem(k));
+      this.queue = [];
+      this.snapshot = null;
+    }
     saveTokenForServiceWorker(token);
   }
 
-  async request(method, path, body) {
+  persist() {
+    write(CACHE_KEY, {
+      snapshot: this.snapshot,
+      settings: this.settings,
+      serverVersion: this.serverVersion,
+      offset: this.offset,
+      realtime: this.realtime,
+    });
+  }
+
+  saveQueue() {
+    write(OUTBOX_KEY, this.queue);
+    this.emit('queued', this.queue.length);
+  }
+
+  // --- HTTP ----------------------------------------------------------------
+
+  async fetchJson(method, path, body) {
     const opts = { method, headers: {} };
     if (this.token) opts.headers.Authorization = `Bearer ${this.token}`;
     if (body !== undefined) {
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(body);
     }
-    const res = await fetch(path, opts);
-    if (res.status === 401 && this.token) {
+    let res;
+    try {
+      res = await fetch(path, opts);
+    } catch {
+      this.setOnline(false);
+      throw new OfflineError();
+    }
+    if (res.status === 401 && this.token && !path.startsWith('/api/auth/')) {
       this.setToken(null);
       this.emit('logout');
     }
@@ -75,9 +173,36 @@ export class Client extends EventTarget {
       } catch {}
       throw new ApiError(res.status, msg);
     }
+    if (!this.online) this.setOnline(true);
     if (res.status === 204) return null;
     const type = res.headers.get('content-type') || '';
     return type.includes('json') ? res.json() : res.text();
+  }
+
+  /** GETs fall back to the last good answer; changes are queued when offline. */
+  async request(method, path, body) {
+    if (method === 'GET') {
+      try {
+        const data = await this.fetchJson('GET', path);
+        if (CACHEABLE_GET.test(path)) write(GET_PREFIX + path, data);
+        return data;
+      } catch (e) {
+        const cached = read(GET_PREFIX + path, undefined);
+        if (e instanceof OfflineError && cached !== undefined) return cached;
+        throw e;
+      }
+    }
+    const queueable = COLLECTIONS.test(path.split('?')[0]) || path === '/api/settings' || /^\/api\/blocks\/[^/]+$/.test(path);
+    if (queueable && (this.queue.length || !this.online)) {
+      // Keep order: if anything is waiting, queue behind it.
+      return this.enqueueRequest(method, path, body);
+    }
+    try {
+      return await this.fetchJson(method, path, body);
+    } catch (e) {
+      if (e instanceof OfflineError && queueable) return this.enqueueRequest(method, path, body);
+      throw e;
+    }
   }
 
   get(path) { return this.request('GET', path); }
@@ -86,84 +211,197 @@ export class Client extends EventTarget {
   patch(path, body) { return this.request('PATCH', path, body); }
   del(path) { return this.request('DELETE', path); }
 
-  // --- timer ------------------------------------------------------------
-
-  applySnapshot(snapshot, events = [], serverTime, force = false) {
-    if (serverTime && !this.offsetFromPing) this.offset = serverTime - Date.now();
-    const prev = this.snapshot;
-    if (!force && prev && snapshot.state.version < prev.state.version) return;
-    this.snapshot = snapshot;
-    this.emit('state', { snapshot, prev, events });
+  /** Queue a change and apply it to the cached lists so the UI reflects it now. */
+  enqueueRequest(method, path, body) {
+    const item = { kind: 'http', method, path, body, at: this.now() };
+    let result = null;
+    const m = path.split('?')[0].match(COLLECTIONS);
+    if (m) {
+      const [, collection, id] = m;
+      const listKey = GET_PREFIX + `/api/${collection}`;
+      const list = read(listKey, []);
+      if (method === 'POST' && !id) {
+        item.tmpId = tmpId();
+        result = { estimate: 1, done: false, archived: false, resolved: false, pomodoros: 0, focus_ms: 0, notes: '', ...body, id: item.tmpId, created_at: item.at, pending: true };
+        list.push(result);
+      } else if (method === 'PATCH' && id) {
+        const i = list.findIndex((x) => x.id === id);
+        if (i >= 0) {
+          list[i] = { ...list[i], ...body, pending: true };
+          if (collection === 'tasks' && 'done' in body) list[i].done_at = body.done ? item.at : null;
+          result = list[i];
+        }
+      } else if (method === 'DELETE' && id) {
+        const i = list.findIndex((x) => x.id === id);
+        if (i >= 0) list.splice(i, 1);
+      }
+      write(listKey, list);
+    } else if (path === '/api/settings') {
+      result = { ...(this.settings || {}), ...body };
+      this.settings = result;
+      write(GET_PREFIX + '/api/settings', result);
+      if (this.engine && this.snapshot) {
+        try {
+          const r = this.engine.applySettings(this.snapshot.state, result, this.now());
+          this.setLocal(r, []);
+        } catch {}
+      }
+      this.persist();
+    }
+    this.queue.push(item);
+    this.saveQueue();
+    if (this.online) this.flushQueue();
+    return result;
   }
 
-  /** Send a timer command. Pause/resume/start are applied optimistically. */
+  // --- timer -----------------------------------------------------------------
+
+  /** Wrap an engine reply as a snapshot like the server sends. */
+  makeSnapshot(state, now = this.now()) {
+    let elapsed = 0;
+    if (state.started_at != null) {
+      if (state.status === 'running') elapsed = now - state.started_at - state.paused_ms;
+      else if (state.status === 'paused') elapsed = state.paused_at - state.started_at - state.paused_ms;
+    }
+    return {
+      state,
+      server_time: now,
+      elapsed_ms: Math.max(0, elapsed),
+      remaining_ms: Math.max(0, state.duration_ms - Math.max(0, elapsed)),
+      end_at: state.status === 'running' && state.started_at != null ? state.started_at + state.paused_ms + state.duration_ms : null,
+      cycles: this.settings?.cycles ?? this.snapshot?.cycles ?? 4,
+      needs_long_break: this.snapshot?.needs_long_break ?? false,
+      local: true,
+    };
+  }
+
+  setLocal(reply, events) {
+    const prev = this.snapshot;
+    this.snapshot = this.makeSnapshot(reply.state);
+    this.deadline = reply.deadline;
+    this.persist();
+    this.emit('state', { snapshot: this.snapshot, prev, events });
+    this.scheduleLocalTick();
+  }
+
+  /** State from the server: authoritative. */
+  applyServer(snapshot, events = [], serverTime) {
+    if (this.flushing) return; // our replay will produce the final state
+    if (serverTime && !this.offsetFromPing) this.offset = serverTime - Date.now();
+    const version = snapshot.state.version;
+    if (!this.resync && version < this.serverVersion) return;
+    const prev = this.snapshot;
+    const silent = this.resync;
+    this.resync = false;
+    this.serverVersion = version;
+    this.snapshot = snapshot;
+    this.deadline = null;
+    this.persist();
+    this.emit('state', { snapshot, prev, events: silent ? [] : events });
+    this.scheduleLocalTick();
+  }
+
+  /** Kept for callers that already hold a server snapshot. */
+  applySnapshot(snapshot, events = [], serverTime) {
+    this.applyServer(snapshot, events, serverTime);
+  }
+
+  /** Send a timer command: shown immediately, synced now or later. */
   async command(cmd) {
     const at = this.now();
-    this.optimistic(cmd, at);
+    if (this.engine && this.snapshot && this.settings) {
+      try {
+        this.setLocal(this.engine.apply(this.snapshot.state, this.settings, cmd, at), []);
+      } catch {}
+    }
+    if (this.queue.length || !this.online) {
+      this.queue.push({ kind: 'timer', cmd: { ...cmd, at } });
+      this.saveQueue();
+      if (this.online) this.flushQueue();
+      return this.snapshot;
+    }
     try {
-      const snap = await this.post('/api/timer', cmd);
-      this.applySnapshot(snap, [], snap.server_time, true);
+      const snap = await this.fetchJson('POST', '/api/timer', cmd);
+      this.applyServer(snap, [], snap.server_time);
       return snap;
     } catch (e) {
-      if (e instanceof ApiError) {
-        this.refresh();
-        throw e;
+      if (e instanceof OfflineError) {
+        this.queue.push({ kind: 'timer', cmd: { ...cmd, at } });
+        this.saveQueue();
+        return this.snapshot;
       }
-      // Network failure: keep it for later.
-      this.queue.push({ ...cmd, at });
-      localStorage.setItem(QUEUE_KEY, JSON.stringify(this.queue));
-      this.emit('queued', this.queue.length);
+      this.refresh();
+      throw e;
     }
   }
 
-  optimistic(cmd, at) {
-    const snap = this.snapshot && structuredClone(this.snapshot);
-    if (!snap) return;
-    const s = snap.state;
-    const action = cmd.action === 'toggle' ? (s.status === 'running' ? 'pause' : s.status === 'paused' ? 'resume' : 'start') : cmd.action;
-    if (action === 'pause' && s.status === 'running') {
-      s.status = 'paused';
-      s.paused_at = at;
-    } else if (action === 'resume' && s.status === 'paused') {
-      s.paused_ms += at - s.paused_at;
-      s.paused_at = null;
-      s.status = 'running';
-    } else if (action === 'start' && (s.status === 'stopped' || s.status === 'waiting') && !cmd.phase) {
-      s.status = 'running';
-      s.started_at = at;
-      s.paused_ms = 0;
-    } else {
-      return;
-    }
-    s.version += 0.5; // newer than the current state, older than the server's reply
-    const prev = this.snapshot;
-    this.snapshot = snap;
-    this.emit('state', { snapshot: snap, prev, events: [], optimistic: true });
-  }
-
+  /** Replay the outbox in order, mapping temporary ids to the real ones. */
   async flushQueue() {
+    if (this.flushing || !this.queue.length || !this.token) return;
+    this.flushing = true;
+    const ids = {};
+    const swap = (v) => {
+      let s = JSON.stringify(v);
+      for (const [tmp, real] of Object.entries(ids)) s = s.split(tmp).join(real);
+      return s === undefined ? undefined : JSON.parse(s);
+    };
+    let synced = false;
     while (this.queue.length) {
-      const cmd = this.queue[0];
+      const item = swap(this.queue[0]);
       try {
-        const snap = await this.post('/api/timer', cmd);
-        this.applySnapshot(snap, [], snap.server_time);
+        if (item.kind === 'timer') {
+          await this.fetchJson('POST', '/api/timer', item.cmd);
+        } else {
+          const res = await this.fetchJson(item.method, item.path, item.body);
+          if (item.tmpId && res?.id) ids[item.tmpId] = res.id;
+        }
+        synced = true;
       } catch (e) {
-        if (!(e instanceof ApiError)) return; // still offline
+        if (e instanceof OfflineError) break; // still offline: try again later
+        // The server refused it (deleted meanwhile, invalid…): drop it.
       }
       this.queue.shift();
-      localStorage.setItem(QUEUE_KEY, JSON.stringify(this.queue));
+      if (Object.keys(ids).length) this.queue = this.queue.map(swap);
+      this.saveQueue();
     }
-    this.emit('queued', 0);
+    this.flushing = false;
+    if (synced && !this.queue.length) {
+      this.resync = true;
+      await this.refresh();
+      this.emit('data', '*');
+    }
   }
 
   async refresh() {
     try {
-      const snap = await this.get('/api/timer');
-      this.applySnapshot(snap, [], snap.server_time, true);
+      const snap = await this.fetchJson('GET', '/api/timer');
+      this.applyServer(snap, [], snap.server_time);
     } catch {}
   }
 
-  // --- live connection --------------------------------------------------
+  /** Advance the local copy to now (after sleep, on open, offline at deadlines). */
+  catchUp(silent = true) {
+    if (!this.engine || !this.snapshot || !this.settings || this.online) return;
+    try {
+      const r = this.engine.tick(this.snapshot.state, this.settings, this.now());
+      if (r.state.version !== this.snapshot.state.version || r.deadline !== this.deadline) this.setLocal(r, silent ? [] : r.events);
+      else this.scheduleLocalTick(r.deadline);
+    } catch {}
+  }
+
+  /** Offline, the device itself ends blocks at the right moment. */
+  scheduleLocalTick(deadline = this.deadline) {
+    clearTimeout(this.tickTimer);
+    if (this.online || !this.engine || !this.snapshot) return;
+    if (deadline == null && this.settings) {
+      try { deadline = this.engine.tick(this.snapshot.state, this.settings, this.now()).deadline; } catch {}
+    }
+    if (deadline == null) return;
+    const wait = Math.max(0, Math.min(deadline - this.now(), 2 ** 31 - 1)) + 20;
+    this.tickTimer = setTimeout(() => this.catchUp(false), wait);
+  }
+
+  // --- live connection ---------------------------------------------------------
 
   connect() {
     if (!this.token) return;
@@ -172,26 +410,27 @@ export class Client extends EventTarget {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${location.host}/api/ws?token=${encodeURIComponent(this.token)}`);
     this.ws = ws;
-    ws.onopen = () => {
+    ws.onopen = async () => {
       this.retry = 0;
       this.setOnline(true);
       this.ping();
-      this.flushQueue();
+      await this.flushQueue();
     };
     ws.onmessage = (ev) => {
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
       switch (msg.type) {
         case 'hello':
-          this.settings = msg.settings;
+          this.setSettings(msg.settings);
           this.emit('settings', msg.settings);
-          this.applySnapshot(msg.snapshot, [], msg.server_time);
+          this.resync = true;
+          this.applyServer(msg.snapshot, [], msg.server_time);
           break;
         case 'state':
-          this.applySnapshot(msg.snapshot, msg.events || [], msg.server_time);
+          this.applyServer(msg.snapshot, msg.events || [], msg.server_time);
           break;
         case 'settings':
-          this.settings = msg.settings;
+          this.setSettings(msg.settings);
           this.emit('settings', msg.settings);
           break;
         case 'data':
@@ -201,8 +440,7 @@ export class Client extends EventTarget {
           this.emit('goal', msg.streak);
           break;
         case 'pong': {
-          const now = Date.now();
-          const rtt = now - msg.t;
+          const rtt = Date.now() - msg.t;
           if (rtt >= 0 && rtt < 5000) {
             this.offset = msg.server_time - (msg.t + rtt / 2);
             this.offsetFromPing = true;
@@ -214,8 +452,7 @@ export class Client extends EventTarget {
     ws.onclose = (ev) => {
       if (this.ws !== ws) return;
       this.setOnline(false);
-      if (!this.token) return;
-      if (ev.code === 1008 || ev.code === 4001) return;
+      if (!this.token || ev.code === 1008 || ev.code === 4001) return;
       const delay = Math.min(30000, 1000 * 2 ** this.retry++) * (0.7 + Math.random() * 0.6);
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = setTimeout(() => this.connect(), delay);
@@ -223,42 +460,39 @@ export class Client extends EventTarget {
     ws.onerror = () => ws.close();
   }
 
-  // --- polling (serverless) -------------------------------------------
+  // --- polling (serverless) ------------------------------------------------------
 
   pollNow() {
     clearTimeout(this.pollTimer);
     this.pollTimer = null;
-    if (this.polling) return;
-    this.pollOnce();
+    if (!this.polling) this.pollOnce();
   }
 
   async pollOnce() {
     if (!this.token) return;
     this.polling = true;
-    const sent = Date.now();
     try {
-      const r = await this.get('/api/sync');
+      if (this.queue.length) await this.flushQueue();
+      const sent = Date.now();
+      const r = await this.fetchJson('GET', '/api/sync');
       const rtt = Date.now() - sent;
       if (rtt < 5000) {
         this.offset = r.server_time - (sent + rtt / 2);
         this.offsetFromPing = true;
       }
-      this.setOnline(true);
-      if (this.queue.length) this.flushQueue();
+      if (this.queue.length) await this.flushQueue();
       const key = JSON.stringify(r.settings);
       if (key !== this.settingsKey) {
         const first = this.settingsKey === null;
         this.settingsKey = key;
-        this.settings = r.settings;
+        this.setSettings(r.settings);
         if (!first) this.emit('settings', r.settings);
       }
       if (this.dataVersion !== null && r.data_version !== this.dataVersion) this.emit('data', '*');
       this.dataVersion = r.data_version;
-      const prev = this.snapshot;
-      this.applySnapshot(r.snapshot, deriveEvents(prev, r.snapshot), r.server_time, true);
-    } catch (e) {
-      if (!(e instanceof ApiError)) this.setOnline(false);
-    }
+      const prev = this.snapshot && !this.snapshot.local ? this.snapshot : null;
+      this.applyServer(r.snapshot, deriveEvents(prev, r.snapshot), r.server_time);
+    } catch {}
     this.polling = false;
     this.schedulePoll();
   }
@@ -270,7 +504,7 @@ export class Client extends EventTarget {
     const s = this.snapshot?.state;
     const active = s && s.status !== 'stopped';
     let delay = this.online ? (active ? 3000 : 6000) : 10000;
-    if (s && s.status === 'running' && s.started_at != null) {
+    if (this.online && s && s.status === 'running' && s.started_at != null) {
       const untilEnd = s.started_at + s.paused_ms + s.duration_ms - this.now() + 300;
       if (untilEnd > 0 && untilEnd < delay) delay = untilEnd;
     }
@@ -279,6 +513,7 @@ export class Client extends EventTarget {
 
   disconnect() {
     clearTimeout(this.pollTimer);
+    clearTimeout(this.tickTimer);
     const ws = this.ws;
     this.ws = null;
     ws?.close();
@@ -292,13 +527,21 @@ export class Client extends EventTarget {
   setOnline(v) {
     if (this.online === v) return;
     this.online = v;
+    if (!v) {
+      // From now on the device keeps time itself; the next server state wins.
+      this.resync = true;
+      this.catchUp();
+    } else {
+      clearTimeout(this.tickTimer);
+      if (this.queue.length) this.flushQueue();
+    }
     this.emit('online', v);
   }
 }
 
 /**
- * Turn two consecutive snapshots into the events a WebSocket would have
- * delivered (used when polling): finished / started / waiting / paused …
+ * Turn two consecutive server snapshots into the events a WebSocket would
+ * have delivered (used when polling): finished / started / waiting / paused …
  */
 export function deriveEvents(prev, next) {
   if (!prev || !next) return [];

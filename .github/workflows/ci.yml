@@ -13,6 +13,8 @@ jobs:
       - run: cargo build --release -p kairos-server -p kairos-cli
       - name: Build the Vercel function
         run: cargo build --release --bin main
+      - name: Build the device engine (WebAssembly)
+        run: rustup target add wasm32-unknown-unknown && cargo build -p kairos-wasm --target wasm32-unknown-unknown --profile wasm
   web-and-extension:
     runs-on: ubuntu-latest
     steps:

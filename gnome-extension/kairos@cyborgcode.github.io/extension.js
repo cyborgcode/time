@@ -29,7 +29,10 @@ export default class KairosExtension extends Extension {
     enable() {
         this._settings = this.getSettings();
         this._signals = [];
-        this.client = new KairosClient({userAgent: `kairos-gnome/${this.metadata['version-name'] ?? '0'}`});
+        this.client = new KairosClient({
+            userAgent: `kairos-gnome/${this.metadata['version-name'] ?? '0'}`,
+            enginePath: `${this.path}/kairos.wasm`,
+        });
         this._idleMonitor = global.backend.get_core_idle_monitor();
         this._idleWatch = 0;
         this._activeWatch = 0;
@@ -46,6 +49,7 @@ export default class KairosExtension extends Extension {
 
         this.client.on('state', (snap, prev, events) => this._onState(snap, prev, events));
         this.client.on('online', () => this._indicator.update());
+        this.client.on('queued', () => this._indicator.update());
         this.client.on('unauthorized', () => this._notify('Kairos needs to sign in again', 'Your device token was rejected. Open the preferences to reconnect.', [['Preferences', () => this.openPreferences()]]));
         this.client.on('goal', streak => this._notify('Daily goal reached', streak > 1 ? `${streak} days in a row — keep going!` : 'Great work today!'));
 
@@ -114,9 +118,10 @@ export default class KairosExtension extends Extension {
             return null;
         }
         try {
+            // Works offline too: shown now, synced when the server is reachable.
             return await this.client.command(cmd);
         } catch (e) {
-            this._notify('Kairos server unreachable', e.message);
+            this._notify('Kairos refused that', e.message);
             return null;
         }
     }

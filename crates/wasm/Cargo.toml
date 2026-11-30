@@ -1,0 +1,15 @@
+[package]
+name = "kairos-wasm"
+description = "The Kairos timer engine as a tiny WebAssembly module for the PWA and the GNOME extension"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+kairos-core = { path = "../core", default-features = false }
+serde.workspace = true
+serde_json.workspace = true

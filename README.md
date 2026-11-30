@@ -42,6 +42,7 @@ file, WebSocket push to devices and an in-process scheduler; see *Self-hosting* 
 | `crates/server` | Sync server library + self-hosted binary: accounts, REST API, live state (WebSocket or polling), Web Push, webhooks. |
 | `api/main.rs`, `vercel.json` | The same server packaged as a single Vercel function. |
 | `crates/cli` | `kairos` command line: controls, status-bar output, shell hooks. |
+| `crates/wasm` | The engine compiled to WebAssembly for offline use on devices. |
 | `web/` | The PWA (vanilla JS, no build step), styled after libadwaita / Focus Timer. |
 | `gnome-extension/` | GNOME Shell extension for Ubuntu (GNOME 46–50). |
 
@@ -216,6 +217,27 @@ kairos status --watch --format '{icon} {time}'      # waybar / polybar / tmux
 kairos note "email the professor about the lab"     # distraction inbox
 kairos hook --on start,finish --exec 'notify-send "Kairos" "$KAIROS_EVENT: $KAIROS_PHASE"'
 ```
+
+## Offline
+
+Both the PWA and the GNOME extension keep working without a connection, and sync
+when it comes back:
+
+- The **same Rust engine** that runs on the server is compiled to WebAssembly
+  (`crates/wasm`, ~190 KB) and runs on the device. Offline, pomodoros end, breaks start,
+  sounds play and the break overlay opens exactly on time.
+- The last timer state, settings and lists are cached (browser storage /
+  `~/.cache/kairos-gnome/state.json`), so the apps also open offline.
+- Every change (start, pause, skip, ±1 min, tasks, notes, settings…) goes into an outbox
+  with the time it happened and is **replayed in order** when the server is reachable.
+  Items created offline get temporary ids that are swapped for the real ones.
+- The header / panel shows *Offline · N to sync* until everything is sent.
+
+One limit: if the server moved the timer on by itself while you were offline (a QStash
+wake-up, or another device), a change you made offline is applied after that, not
+rewound into the past.
+
+After changing `crates/core`, rebuild the device engine with `tools/build-wasm.sh`.
 
 ## Keyboard shortcuts (web app)
 

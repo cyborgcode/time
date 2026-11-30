@@ -203,7 +203,8 @@ class KairosIndicator extends PanelMenu.Button {
             paused: 'Paused',
             waiting: s.phase === 'pomodoro' ? 'Break is over' : 'Pomodoro is over',
         }[s.status];
-        this._subtitle.text = this._client.online ? caption : `${caption ? `${caption} · ` : ''}Offline`;
+        const pending = this._client.pending ? ` · ${this._client.pending} to sync` : '';
+        this._subtitle.text = this._client.online ? caption : `${caption ? `${caption} · ` : ''}Offline${pending}`;
         this._subtitle.visible = this._subtitle.text !== '';
 
         const icon = s.status === 'running' ? 'media-playback-pause-symbolic' : 'media-playback-start-symbolic';

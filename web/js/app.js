@@ -46,6 +46,7 @@ async function startApp() {
     const me = await api.get('/api/me');
     store.user = me.user;
     store.settings = me.settings;
+    api.setSettings(me.settings);
   } catch {
     if (!api.token) return showAuth();
     toast('Offline — showing the last known state');

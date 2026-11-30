@@ -140,6 +140,7 @@ impl Settings {
         self.flow_max_break_secs = self.flow_max_break_secs.clamp(self.flow_min_break_secs, 4 * 3600);
         self.flow_max_focus_secs = self.flow_max_focus_secs.clamp(15 * 60, 8 * 3600);
         self.daily_goal_mins = self.daily_goal_mins.min(24 * 60);
+        #[cfg(feature = "stats")]
         if self.timezone.parse::<chrono_tz::Tz>().is_err() {
             self.timezone = "UTC".into();
         }
@@ -156,6 +157,7 @@ impl Settings {
         secs as i64 * SECOND
     }
 
+    #[cfg(feature = "stats")]
     pub fn tz(&self) -> chrono_tz::Tz {
         self.timezone.parse().unwrap_or(chrono_tz::UTC)
     }

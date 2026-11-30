@@ -1,15 +1,76 @@
-// Kairos server client for GJS: REST via libsoup 3 and a WebSocket for live
-// state. Kept free of GNOME Shell imports so it can be tested with plain gjs.
+// Kairos server client for GJS: REST via libsoup 3, live state over a
+// WebSocket (self-hosted) or polling (Vercel), and offline-first: the Rust
+// timer engine runs locally (WebAssembly), the last state is cached on disk
+// and every change is queued and replayed when the server is reachable.
+// Kept free of GNOME Shell imports so it can be tested with plain gjs.
 
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Soup from 'gi://Soup?version=3.0';
+
+/** The Kairos engine compiled to WebAssembly (same code as the server). */
+export class Engine {
+    constructor(path) {
+        const [, bytes] = Gio.File.new_for_path(path).load_contents(null);
+        // GJS only offers the synchronous WebAssembly API.
+        this._x = new WebAssembly.Instance(new WebAssembly.Module(bytes), {}).exports;
+        this._seed = GLib.random_int_range(1, 2 ** 31 - 1) * 4096 + GLib.random_int_range(0, 4095);
+    }
+
+    call(request) {
+        if (this._seed) {
+            request = {...request, seed: this._seed};
+            this._seed = 0;
+        }
+        const x = this._x;
+        const input = encoder.encode(JSON.stringify(request));
+        const ptr = x.alloc(input.length);
+        new Uint8Array(x.memory.buffer, ptr, input.length).set(input);
+        const packed = BigInt.asUintN(64, BigInt(x.run(ptr, input.length)));
+        const outPtr = Number(packed >> 32n);
+        const outLen = Number(packed & 0xffffffffn);
+        const reply = JSON.parse(decoder.decode(new Uint8Array(x.memory.buffer, outPtr, outLen).slice()));
+        x.dealloc(outPtr, outLen);
+        if (reply.error)
+            throw new Error(reply.error);
+        return reply;
+    }
+
+    tick(state, settings, now) {
+        return this.call({op: 'tick', state, settings, now});
+    }
+
+    apply(state, settings, command, now) {
+        const {at: _at, ...cmd} = command;
+        return this.call({op: 'apply', state, settings, command: cmd, now});
+    }
+}
+
+function defaultCacheFile() {
+    return GLib.build_filenamev([GLib.get_user_cache_dir(), 'kairos-gnome', 'state.json']);
+}
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 export class KairosClient {
-    constructor({ userAgent = 'kairos-gnome/0.1', live = true } = {}) {
+    constructor({ userAgent = 'kairos-gnome/0.1', live = true, enginePath = null, cacheFile = defaultCacheFile() } = {}) {
         this._live = live;
+        this._cacheFile = live ? cacheFile : null;
+        this.engine = null;
+        if (enginePath) {
+            try {
+                this.engine = new Engine(enginePath);
+            } catch (e) {
+                logError(e, 'kairos: offline engine unavailable');
+            }
+        }
+        this.queue = [];
+        this._flushing = false;
+        this._resync = true;
+        this._serverVersion = 0;
+        this._tickId = 0;
+        this._deadline = null;
         this._session = new Soup.Session({ timeout: 20, user_agent: userAgent });
         this._handlers = new Map();
         this._ws = null;
@@ -65,9 +126,67 @@ export class KairosClient {
             this._dataVersion = null;
             this._settingsKey = null;
             this.snapshot = null;
+            this.queue = [];
+            this._restore();
+            if (this.snapshot)
+                this._emit('state', this.snapshot, null, []);
             if (this.configured)
                 this.connect();
+            this._catchUp();
         }
+    }
+
+    // --- offline cache ---------------------------------------------------------
+
+    _restore() {
+        if (!this._cacheFile || !this.configured)
+            return;
+        try {
+            const [ok, bytes] = GLib.file_get_contents(this._cacheFile);
+            if (!ok)
+                return;
+            const c = JSON.parse(decoder.decode(bytes));
+            // Only reuse what belongs to this server and account.
+            if (c.server !== this._serverUrl || c.account !== this._account())
+                return;
+            this.snapshot = c.snapshot ?? null;
+            this.settings = c.settings ?? null;
+            this.queue = c.queue ?? [];
+            this._mode = c.mode ?? null;
+            this.offset = c.offset ?? 0;
+            this._serverVersion = c.serverVersion ?? 0;
+        } catch {
+            // No cache yet.
+        }
+    }
+
+    _persist() {
+        if (!this._cacheFile || !this.configured)
+            return;
+        try {
+            GLib.mkdir_with_parents(GLib.path_get_dirname(this._cacheFile), 0o700);
+            GLib.file_set_contents(this._cacheFile, JSON.stringify({
+                server: this._serverUrl,
+                account: this._account(),
+                snapshot: this.snapshot,
+                settings: this.settings,
+                queue: this.queue,
+                mode: this._mode,
+                offset: this.offset,
+                serverVersion: this._serverVersion,
+            }));
+        } catch (e) {
+            logError(e, 'kairos: saving cache');
+        }
+    }
+
+    /** A short fingerprint of the token (the token itself isn't stored here). */
+    _account() {
+        return GLib.compute_checksum_for_string(GLib.ChecksumType.SHA256, this._token, -1).slice(0, 16);
+    }
+
+    get pending() {
+        return this.queue.length;
     }
 
     get configured() {
@@ -79,7 +198,8 @@ export class KairosClient {
     }
 
     now() {
-        return Date.now() + this.offset;
+        // Whole milliseconds: the engine and the server use integer timestamps.
+        return Math.round(Date.now() + this.offset);
     }
 
     // --- REST ---------------------------------------------------------------
@@ -107,9 +227,15 @@ export class KairosClient {
                     const bytes = session.send_and_read_finish(res);
                     text = bytes ? decoder.decode(bytes.get_data() ?? new Uint8Array()) : '';
                 } catch (e) {
-                    reject(new Error(e.message));
+                    const err = new Error(e.message);
+                    err.network = true;
+                    if (server === this._serverUrl)
+                        this._setOnline(false);
+                    reject(err);
                     return;
                 }
+                if (server === this._serverUrl && !this.online && msg.get_status() > 0 && msg.get_status() < 500)
+                    this._setOnline(true);
                 const status = msg.get_status();
                 let data = null;
                 try {
@@ -130,13 +256,137 @@ export class KairosClient {
         });
     }
 
-    /** Send a timer command; `at` lets a pause start in the past (idle detection). */
+    /**
+     * Send a timer command. It shows immediately (local engine) and is synced
+     * now or, offline, later. `at` lets a pause start in the past (idle).
+     */
     async command(cmd) {
-        const snap = await this.request('POST', '/api/timer', cmd);
-        this._applySnapshot(snap, [], true);
-        if (this._mode === 'poll')
-            this._schedulePoll();
-        return snap;
+        const now = this.now();
+        const at = cmd.at ?? now;
+        if (this.engine && this.snapshot && this.settings) {
+            try {
+                const state = this.snapshot.state;
+                let reply = this.engine.apply(state, this.settings, cmd, Math.min(now, Math.max(at, state.changed_at)));
+                reply = this.engine.tick(reply.state, this.settings, now);
+                this._setLocal(reply, []);
+            } catch (e) {
+                logError(e, 'kairos: local engine');
+            }
+        }
+        if (this.queue.length || !this.online) {
+            this._enqueue({...cmd, at});
+            return this.snapshot;
+        }
+        try {
+            const snap = await this.request('POST', '/api/timer', cmd);
+            this._applySnapshot(snap, []);
+            if (this._mode === 'poll')
+                this._schedulePoll();
+            return snap;
+        } catch (e) {
+            if (e.network) {
+                this._enqueue({...cmd, at});
+                return this.snapshot;
+            }
+            throw e;
+        }
+    }
+
+    _enqueue(cmd) {
+        this.queue.push(cmd);
+        this._persist();
+        this._emit('queued', this.queue.length);
+        if (this.online)
+            this._flushQueue();
+    }
+
+    /** Replay queued commands in order, at the time they were pressed. */
+    async _flushQueue() {
+        if (this._flushing || !this.queue.length || !this.configured)
+            return;
+        this._flushing = true;
+        let synced = false;
+        while (this.queue.length) {
+            try {
+                await this.request('POST', '/api/timer', this.queue[0]);
+                synced = true;
+            } catch (e) {
+                if (e.network)
+                    break; // still offline
+                // Refused by the server: drop it.
+            }
+            this.queue.shift();
+            this._persist();
+        }
+        this._flushing = false;
+        this._emit('queued', this.queue.length);
+        if (synced && !this.queue.length) {
+            this._resync = true;
+            try {
+                const snap = await this.request('GET', '/api/timer');
+                this._applySnapshot(snap, []);
+            } catch {}
+        }
+    }
+
+    /** Wrap an engine reply as a snapshot like the server sends. */
+    _setLocal(reply, events) {
+        const s = reply.state;
+        const now = this.now();
+        let elapsed = 0;
+        if (s.started_at !== null && s.started_at !== undefined) {
+            if (s.status === 'running')
+                elapsed = now - s.started_at - s.paused_ms;
+            else if (s.status === 'paused')
+                elapsed = s.paused_at - s.started_at - s.paused_ms;
+        }
+        const prev = this.snapshot;
+        this.snapshot = {
+            state: s,
+            server_time: now,
+            elapsed_ms: Math.max(0, elapsed),
+            remaining_ms: Math.max(0, s.duration_ms - Math.max(0, elapsed)),
+            end_at: s.status === 'running' && s.started_at !== null ? s.started_at + s.paused_ms + s.duration_ms : null,
+            cycles: this.settings?.cycles ?? prev?.cycles ?? 4,
+            needs_long_break: prev?.needs_long_break ?? false,
+            local: true,
+        };
+        this._deadline = reply.deadline;
+        this._persist();
+        this._emit('state', this.snapshot, prev, events);
+        this._scheduleLocalTick();
+    }
+
+    /** Offline, advance the local copy to now (and at each deadline). */
+    _catchUp(silent = true) {
+        if (!this.engine || !this.snapshot || !this.settings || this.online)
+            return;
+        try {
+            const reply = this.engine.tick(this.snapshot.state, this.settings, this.now());
+            if (reply.state.version !== this.snapshot.state.version)
+                this._setLocal(reply, silent ? [] : reply.events);
+            else {
+                this._deadline = reply.deadline;
+                this._scheduleLocalTick();
+            }
+        } catch (e) {
+            logError(e, 'kairos: local tick');
+        }
+    }
+
+    _scheduleLocalTick() {
+        if (this._tickId) {
+            GLib.source_remove(this._tickId);
+            this._tickId = 0;
+        }
+        if (this.online || !this.engine || this._deadline === null || this._deadline === undefined || this.destroyed)
+            return;
+        const wait = Math.max(0, Math.min(this._deadline - this.now(), 2 ** 31 - 1)) + 20;
+        this._tickId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, wait, () => {
+            this._tickId = 0;
+            this._catchUp(false);
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     async login(serverUrl, username, password, deviceName) {
@@ -148,14 +398,20 @@ export class KairosClient {
 
     // --- live state ---------------------------------------------------------
 
-    _applySnapshot(snapshot, events = [], force = false) {
-        if (!snapshot?.state)
+    /** State from the server: authoritative. */
+    _applySnapshot(snapshot, events = []) {
+        if (!snapshot?.state || this._flushing)
             return;
+        if (!this._resync && snapshot.state.version < this._serverVersion)
+            return;
+        const silent = this._resync;
+        this._resync = false;
+        this._serverVersion = snapshot.state.version;
         const prev = this.snapshot;
-        if (!force && prev && snapshot.state.version < prev.state.version)
-            return;
         this.snapshot = snapshot;
-        this._emit('state', snapshot, prev, events);
+        this._deadline = null;
+        this._persist();
+        this._emit('state', snapshot, prev, silent ? [] : events);
     }
 
     connect() {
@@ -210,6 +466,7 @@ export class KairosClient {
             conn.connect('closed', () => this._onClosed(conn));
             conn.connect('error', () => {});
             this._retry = 0;
+            this._resync = true;
             this._setOnline(true);
             this.ping();
             this._startWatchdog();
@@ -227,7 +484,8 @@ export class KairosClient {
         case 'hello':
             this.settings = msg.settings;
             this._emit('settings', msg.settings);
-            this._applySnapshot(msg.snapshot, [], true);
+            this._resync = true;
+            this._applySnapshot(msg.snapshot, []);
             break;
         case 'state':
             this._applySnapshot(msg.snapshot, msg.events ?? []);
@@ -345,6 +603,8 @@ export class KairosClient {
         this._polling = true;
         const sent = Date.now();
         try {
+            if (this.queue.length)
+                await this._flushQueue();
             const r = await this.request('GET', '/api/sync');
             const rtt = Date.now() - sent;
             if (rtt < 5000)
@@ -355,13 +615,16 @@ export class KairosClient {
             if (key !== this._settingsKey) {
                 this._settingsKey = key;
                 this.settings = r.settings;
+                this._persist();
                 this._emit('settings', r.settings);
             }
             if (this._dataVersion !== null && r.data_version !== this._dataVersion)
                 this._emit('data', '*');
             this._dataVersion = r.data_version;
-            const prev = this.snapshot;
-            this._applySnapshot(r.snapshot, deriveEvents(prev, r.snapshot), true);
+            if (this.queue.length)
+                await this._flushQueue();
+            const prev = this.snapshot && !this.snapshot.local ? this.snapshot : null;
+            this._applySnapshot(r.snapshot, deriveEvents(prev, r.snapshot));
         } catch (e) {
             if (e.status === undefined) {
                 this._setOnline(false);
@@ -379,7 +642,7 @@ export class KairosClient {
             GLib.source_remove(this._pollId);
         const s = this.snapshot?.state;
         const active = s && s.status !== 'stopped';
-        let delay = this.online ? (active ? 5000 : 15000) : Math.min(60000, 2000 * 2 ** this._retry);
+        let delay = this.online ? (active ? 5000 : 15000) : Math.min(15000, 2000 * 2 ** this._retry);
         if (this._background)
             delay *= 4;
         // Wake up right when the running block ends.
@@ -416,6 +679,18 @@ export class KairosClient {
         if (this.online === v)
             return;
         this.online = v;
+        if (!v) {
+            // The device keeps time itself now; the next server state wins.
+            this._resync = true;
+            this._catchUp();
+        } else {
+            if (this._tickId) {
+                GLib.source_remove(this._tickId);
+                this._tickId = 0;
+            }
+            if (this.queue.length)
+                this._flushQueue();
+        }
         this._emit('online', v);
     }
 
