@@ -1,0 +1,28 @@
+# Self-hosting with automatic HTTPS (needed for installing the PWA and for
+# push notifications). Point a domain at the machine, then:
+#   KAIROS_DOMAIN=kairos.example.com KAIROS_CONTACT=mailto:you@example.com docker compose up -d
+services:
+  kairos:
+    build: .
+    restart: unless-stopped
+    environment:
+      KAIROS_SIGNUP: ${KAIROS_SIGNUP:-first}        # first | open | closed
+      KAIROS_VAPID_SUBJECT: ${KAIROS_CONTACT:-mailto:admin@localhost}
+    volumes:
+      - kairos-data:/data
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      KAIROS_DOMAIN: ${KAIROS_DOMAIN:?set KAIROS_DOMAIN to your domain}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+
+volumes:
+  kairos-data:
+  caddy-data:

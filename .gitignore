@@ -1,0 +1,7 @@
+target/
+*.db
+*.db-*
+/data/
+node_modules/
+*.zip
+gschemas.compiled

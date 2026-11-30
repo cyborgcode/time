@@ -1,0 +1,13 @@
+[package]
+name = "kairos-core"
+description = "Timer engine for Kairos: a cloud-synced Pomodoro / Flowtime state machine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+uuid.workspace = true

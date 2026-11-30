@@ -1,0 +1,24 @@
+name: CI
+on:
+  push:
+  pull_request:
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+      - run: cargo build --release -p kairos-server -p kairos-cli
+  web-and-extension:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Syntax-check JavaScript
+        run: for f in web/js/*.js web/js/views/*.js web/sw.js gnome-extension/*/*.js; do node --check "$f"; done
+      - name: Validate GSettings schema
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libglib2.0-bin && glib-compile-schemas --strict --dry-run gnome-extension/*/schemas

@@ -1,0 +1,4 @@
+{$KAIROS_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy kairos:8080
+}

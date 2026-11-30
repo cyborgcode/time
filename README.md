@@ -1,1 +1,213 @@
-# time
+# Kairos — a focus timer that lives in the cloud
+
+Kairos is a Pomodoro & Flowtime timer for students, inspired by
+[Focus Timer](https://github.com/focustimerhq/FocusTimer) (formerly *gnome-pomodoro*).
+The difference: **the timer runs on your server**, not on a device.
+
+- Start a pomodoro from the **GNOME top bar** on Ubuntu, close the laptop, and your
+  **phone** still buzzes when the break starts.
+- Pause it from your phone and the panel on your laptop pauses within milliseconds.
+- Each device is just a window onto the same timer, so it can't drift.
+
+| Timer | Stats — day | Stats — month | Preferences |
+|---|---|---|---|
+| ![Timer](docs/screenshots/timer.png) | ![Stats day](docs/screenshots/stats-day.png) | ![Stats month](docs/screenshots/stats-month.png) | ![Preferences](docs/screenshots/preferences.png) |
+
+| Break overlay | Compact view | GNOME extension preferences |
+|---|---|---|
+| ![Break overlay](docs/screenshots/break-overlay.jpg) | ![Compact](docs/screenshots/compact.png) | ![GNOME prefs](docs/screenshots/gnome-preferences.png) |
+
+## What's inside
+
+```mermaid
+flowchart LR
+  subgraph Server["kairos-server (Rust: axum + SQLite)"]
+    E[kairos-core<br/>timer engine] --- S[(SQLite)]
+    E --- Sch[scheduler<br/>sleeps until the next deadline]
+  end
+  PWA["PWA (phone / browser)"] <-- WebSocket + REST --> Server
+  GX["GNOME Shell extension"] <-- WebSocket + REST --> Server
+  CLI["kairos CLI"] <-- WebSocket + REST --> Server
+  Server -- Web Push --> Phone["phone, app closed"]
+  Server -- webhooks --> Hooks["Discord, Home Assistant, Sheets…"]
+```
+
+| Path | What it is |
+|---|---|
+| `crates/core` | The timer engine: a pure state machine (no I/O) with unit tests. |
+| `crates/server` | Sync server: accounts, WebSocket live state, REST API, Web Push, webhooks, daily backups, serves the PWA. |
+| `crates/cli` | `kairos` command line: controls, status-bar output, shell hooks. |
+| `web/` | The PWA (vanilla JS, no build step), styled after libadwaita / Focus Timer. |
+| `gnome-extension/` | GNOME Shell extension for Ubuntu (GNOME 46–50). |
+
+### How the "cloud timer" works
+
+The state never stores a ticking counter. It stores **when** things happened:
+`started_at`, `paused_ms`, `paused_at`, `duration_ms`. Any device computes the time left as
+
+$$
+t_\text{left} = d - \bigl(t_\text{now} - t_\text{start} - t_\text{paused}\bigr)
+$$
+
+and corrects for clock skew with a ping/pong offset. The server's scheduler sleeps
+until the next deadline (end of block, *"1 minute left"* warning, session expiry),
+then advances the timer, saves it, broadcasts it and sends push notifications.
+Auto-started blocks begin at the **exact** end of the previous one, so a server
+that was asleep for a minute doesn't make the timer drift.
+
+## Features
+
+### Everything Focus Timer does
+
+- Pomodoro, short break, long break; configurable durations and **cycles before a long break**
+  (session summary in Preferences: $T = c\,p + (c-1)\,s + l$, e.g. $4\cdot25 + 3\cdot5 + 15 = 130$ min).
+- **Completion rule:** a pomodoro counts once $f \ge 0.75 \cdot \max(d, d_\text{planned})$
+  (shortening a block can't fake a completed pomodoro). Blocks of 20 min or more extended past their
+  length count up to twice.
+- Confirm starting a break / a pomodoro (or start automatically).
+- **Announce time running out** (configurable lead time).
+- **Session expiry** after inactivity.
+- Pause, resume, skip, stop, reset; **rewind** ("don't count the last minute"); extend / shorten.
+- **Screen overlay** during breaks: blurred desktop, countdown, lock-screen and close buttons,
+  dismiss with Esc or a swipe up. The screensaver is held off while it is shown.
+- Sounds when a pomodoro or break ends, plus **background sounds**
+  (brown, pink and white noise, rain, ticking clock). All are synthesized, so there are no audio files.
+- **Daily, weekly and monthly statistics**: hour bars, day bars, calendar bubbles,
+  pomodoro / break time, interruptions, break ratio.
+- **Do Not Disturb** while focusing, **pause on screen lock**, **idle detection**, **start on activity**.
+- Panel indicator (icon, time or both); scroll over it to extend or shorten, middle-click to pause.
+- Global keyboard shortcuts, CLI, and automation (webhooks + shell hooks).
+- Compact view, plus a pop-out always-on-top mini timer in Chrome / Edge.
+- Daily automatic database backups.
+
+### Extra, for students
+
+- **Synced everywhere**: GNOME, phone and browser, with **push notifications when the app is closed**,
+  including **Start break / Skip** buttons in the notification.
+- **Flowtime mode**: focus as long as you're in the zone; the break is proportional,
+  $b = \operatorname{clamp}\!\left(\tfrac{f}{r},\, b_\text{min},\, b_\text{max}\right)$ with $r = 5$ by default.
+- **Subjects & tasks** with pomodoro estimates ("3 🍅") and actual counts. Start focusing on a task in one tap.
+- **Exams & deadlines**: countdown plus a study-hours target. Kairos tells you how much is left per day,
+  $h_\text{day} = \dfrac{H_\text{target} - H_\text{done}}{\text{days left}}$.
+- **Daily goal & streaks**, plus **best focus hours** insight ("you focus best 9–11 AM").
+- **Distraction inbox**: press `D`, jot down the thought, get back to work, and deal with it later.
+- **Focus rating** after each pomodoro (optional), shown in the day log.
+- **Offline-tolerant**: button presses made offline are replayed with the time they happened.
+- Presets: 25/5, 50/10, 52/17, 90/20 "exam sprint", 15/3.
+- CSV and full JSON export. Your data lives on **your** server.
+
+## Getting started
+
+### 1. Run the server
+
+**Try it locally:**
+
+```bash
+cargo run --release -p kairos-server
+# → http://localhost:8080  (the first account you create is the owner)
+```
+
+**Put it online with HTTPS** (needed for installing the PWA on a phone and for push notifications).
+On any small VPS or home server, point a domain at it, then:
+
+```bash
+KAIROS_DOMAIN=kairos.example.com KAIROS_CONTACT=mailto:you@example.com docker compose up -d
+```
+
+Caddy gets a Let's Encrypt certificate automatically. No domain? A free
+[Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)
+or [Tailscale Funnel](https://tailscale.com/kb/1223/funnel) in front of `localhost:8080` works too.
+A systemd unit for running without Docker is in `deploy/`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `KAIROS_BIND` | `0.0.0.0:8080` | Listen address |
+| `KAIROS_DATA_DIR` | `./data` | SQLite database, push keys, backups |
+| `KAIROS_WEB_DIR` | `./web` | PWA files |
+| `KAIROS_SIGNUP` | `first` | `first` = only the first account; `open` = friends can sign up; `closed` |
+| `KAIROS_VAPID_SUBJECT` | `mailto:admin@localhost` | Contact address sent to push services |
+| `KAIROS_BACKUPS` | `7` | Daily backups to keep (0 disables) |
+| `KAIROS_WEBHOOKS_ALLOW_PRIVATE` | `0` | `1` lets webhooks target LAN addresses (self-hosting) |
+
+### 2. Phone (PWA)
+
+Open your server's address on the phone and sign in.
+
+- **Android (Chrome):** menu → *Install app*.
+- **iPhone (Safari):** Share → *Add to Home Screen*, then open Kairos from the home screen
+  (iOS only allows push for installed web apps).
+
+Then go to ☰ → Preferences → Notifications → **Push Notifications**.
+
+### 3. Ubuntu (GNOME Shell extension)
+
+```bash
+cd gnome-extension
+make install          # builds the zip and installs it for your user
+# log out and back in (Wayland), then:
+gnome-extensions enable kairos@cyborgcode.github.io
+```
+
+Open the extension's preferences → **Integrations** → *Sign In…* (or paste a token from
+the web app: ☰ → Preferences → Integrations → *Connect…*). The default shortcuts are
+<kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> to start / pause and <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>N</kbd> to skip.
+
+### 4. Command line (optional)
+
+```bash
+cargo install --path crates/cli
+kairos login --server https://kairos.example.com
+kairos toggle                     # bind to any key
+kairos status --watch --format '{icon} {time}'      # waybar / polybar / tmux
+kairos note "email the professor about the lab"     # distraction inbox
+kairos hook --on start,finish --exec 'notify-send "Kairos" "$KAIROS_EVENT: $KAIROS_PHASE"'
+```
+
+## Keyboard shortcuts (web app)
+
+| Key | Action | Key | Action |
+|---|---|---|---|
+| <kbd>Space</kbd> | Start / pause / resume | <kbd>1</kbd> / <kbd>2</kbd> | Timer / Stats |
+| <kbd>S</kbd> | Skip | <kbd>T</kbd> / <kbd>E</kbd> | Tasks / Exams |
+| <kbd>X</kbd> | Stop | <kbd>C</kbd> | Compact view |
+| <kbd>R</kbd> | Rewind 1 minute | <kbd>D</kbd> | Note a distraction |
+| <kbd>+</kbd> / <kbd>−</kbd> | Add / remove a minute | <kbd>,</kbd> | Preferences |
+
+## API
+
+Every client uses the same small API, so you can script anything with a device token
+(`Authorization: Bearer <token>`).
+
+| Endpoint | |
+|---|---|
+| `GET /api/timer` · `POST /api/timer` `{"action": "start" \| "pause" \| "resume" \| "toggle" \| "stop" \| "skip" \| "reset" \| "extend" \| "rewind" \| "set_focus", …}` | Timer state / commands |
+| `POST /api/timer/{toggle,start,pause,skip,stop,extend?minutes=5,…}` | One-liners for scripts and shortcuts |
+| `GET /api/ws?token=…` | Live state (WebSocket) |
+| `GET/PUT /api/settings` | Synced settings |
+| `/api/subjects`, `/api/tasks`, `/api/exams`, `/api/distractions`, `/api/blocks` | Study data (CRUD) |
+| `GET /api/stats?from=YYYY-MM-DD&to=…`, `GET /api/stats/summary` | Statistics |
+| `GET /api/export/blocks.csv`, `GET /api/export/all.json` | Your data |
+| `/api/webhooks` | Signed webhooks (`X-Kairos-Signature: sha256=…`) |
+
+## Development
+
+```bash
+cargo test --workspace                 # engine tests (cycles, 75% rule, Flowtime, expiry, stats…)
+KAIROS_WEB_DIR=web cargo run -p kairos-server
+cd gnome-extension && make link        # symlink the extension for development
+```
+
+The PWA has no build step: edit `web/` and reload. The extension runs on GNOME 46–50 (Ubuntu 24.04 LTS and newer).
+
+## Security notes
+
+- Passwords are hashed with Argon2; device tokens are random 256-bit values stored as SHA-256 hashes,
+  and each one can be revoked from Preferences → Integrations.
+- Login attempts are rate-limited per username.
+- Webhooks are HMAC-signed and can't target private addresses unless you allow it.
+- Run it behind HTTPS (the Docker setup does this for you).
+
+## License
+
+GPL-3.0-or-later. Kairos is an independent project, not affiliated with Focus Timer or the
+GNOME Foundation; it borrows the design language of libadwaita and Focus Timer's layout.

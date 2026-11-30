@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist gettext-domain="kairos">
+  <schema id="org.gnome.shell.extensions.kairos" path="/org/gnome/shell/extensions/kairos/">
+    <!-- Connection -->
+    <key name="server-url" type="s">
+      <default>""</default>
+      <summary>Kairos server URL</summary>
+      <description>For example https://kairos.example.com</description>
+    </key>
+    <key name="token" type="s">
+      <default>""</default>
+      <summary>Device token</summary>
+      <description>Created in the web app under Settings → Devices, or by signing in from these preferences.</description>
+    </key>
+
+    <!-- Panel -->
+    <key name="indicator-type" type="s">
+      <choices>
+        <choice value="both"/>
+        <choice value="text"/>
+        <choice value="icon"/>
+      </choices>
+      <default>"both"</default>
+      <summary>What the top bar shows</summary>
+    </key>
+    <key name="hide-when-stopped" type="b">
+      <default>false</default>
+      <summary>Show only the icon while the timer is stopped</summary>
+    </key>
+
+    <!-- Alerts -->
+    <key name="notifications" type="b">
+      <default>true</default>
+      <summary>Show notifications when a block ends</summary>
+    </key>
+    <key name="sounds" type="b">
+      <default>true</default>
+      <summary>Play a sound when a block ends</summary>
+    </key>
+    <key name="focus-end-sound" type="s">
+      <default>"bell"</default>
+      <summary>Sound when focus ends (bell, chime, gong, none)</summary>
+    </key>
+    <key name="break-end-sound" type="s">
+      <default>"chime"</default>
+      <summary>Sound when a break ends (bell, chime, gong, none)</summary>
+    </key>
+
+    <!-- Focus helpers -->
+    <key name="screen-overlay" type="b">
+      <default>true</default>
+      <summary>Cover the screen during breaks</summary>
+    </key>
+    <key name="blur-effect" type="b">
+      <default>true</default>
+      <summary>Blur the desktop behind the break overlay</summary>
+    </key>
+    <key name="dnd-during-focus" type="b">
+      <default>true</default>
+      <summary>Hide notification banners while focusing</summary>
+    </key>
+    <key name="pause-on-lock" type="b">
+      <default>true</default>
+      <summary>Pause focus while the screen is locked</summary>
+    </key>
+    <key name="idle-pause-minutes" type="u">
+      <range min="0" max="60"/>
+      <default>5</default>
+      <summary>Pause focus after this many idle minutes (0 = never)</summary>
+      <description>The idle time is not counted as focus. The timer resumes when you come back.</description>
+    </key>
+    <key name="start-on-activity" type="b">
+      <default>false</default>
+      <summary>After a break, start focusing as soon as you touch the keyboard or mouse</summary>
+    </key>
+
+    <!-- Shortcuts -->
+    <key name="shortcut-toggle" type="as">
+      <default><![CDATA[['<Super><Alt>p']]]></default>
+      <summary>Start / pause / resume</summary>
+    </key>
+    <key name="shortcut-skip" type="as">
+      <default><![CDATA[['<Super><Alt>n']]]></default>
+      <summary>Skip to the next block</summary>
+    </key>
+    <key name="shortcut-stop" type="as">
+      <default><![CDATA[[]]]></default>
+      <summary>Stop</summary>
+    </key>
+
+    <!-- Internal -->
+    <key name="dnd-restore" type="b">
+      <default>false</default>
+      <summary>Banners were turned off by Kairos and must be restored</summary>
+    </key>
+  </schema>
+</schemalist>

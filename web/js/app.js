@@ -1,0 +1,414 @@
+// Kairos PWA entry point: auth, header bar + routing, and the reactions to
+// timer events (sounds, vibration, break overlay, wake lock, window title).
+
+import { api, store, prefs, sound, applyTheme, loadSubjects, loadTasks, loadDistractions, loadExams, timing, deviceName } from './ctx.js';
+import { h, clear, $, toast, icon, iconButton, popover, dialog, group, row, fmtClock, PHASE_TITLES } from './ui.js';
+import { renderTimer, renderCompact, tickTimer, timerMounted, chooseFocus, askReflection } from './views/timer.js';
+import { renderStats, statsMounted, draw as drawStats } from './views/stats.js';
+import { renderTasks, tasksMounted, draw as drawTasks, noteDistraction } from './views/tasks.js';
+import { renderExams, examsMounted, draw as drawExams } from './views/exams.js';
+import { renderPreferences, preferencesMounted, draw as drawPrefs, SHORTCUTS, signOut } from './views/preferences.js';
+
+let dismissedBreak = null;
+let lastLocalFinish = null;
+let wakeLock = null;
+let pipWindow = null;
+
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
+
+async function boot() {
+  applyTheme();
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+    navigator.serviceWorker.addEventListener('message', (e) => {
+      if (e.data?.type === 'snapshot') api.applySnapshot(e.data.snapshot, [], e.data.snapshot.server_time, true);
+    });
+  }
+  document.addEventListener('pointerdown', () => sound.unlock(), { capture: true });
+  document.addEventListener('keydown', () => sound.unlock(), { capture: true, once: true });
+  try {
+    store.config = await api.get('/api/config');
+  } catch {
+    store.config = { signup_allowed: false, version: '' };
+  }
+  if (!api.token) return showAuth();
+  await startApp();
+}
+
+async function startApp() {
+  try {
+    const me = await api.get('/api/me');
+    store.user = me.user;
+    store.settings = me.settings;
+  } catch {
+    if (!api.token) return showAuth();
+    toast('Offline — showing the last known state');
+  }
+  buildShell();
+  api.connect();
+  api.refresh();
+  Promise.all([loadSubjects(), loadTasks()]).then(() => tickTimer(true)).catch(() => {});
+  window.addEventListener('hashchange', route);
+  if (prefs.preferCompact && !location.hash) location.hash = '#/compact';
+  route();
+  handleLaunchAction();
+  setInterval(frame, 250);
+  document.addEventListener('visibilitychange', () => { syncWakeLock(); frame(); });
+  document.addEventListener('kairos:ambient', syncAmbient);
+  document.addEventListener('kairos:wakelock', syncWakeLock);
+  document.addEventListener('keydown', shortcuts);
+}
+
+function handleLaunchAction() {
+  const action = new URLSearchParams(location.search).get('action');
+  if (!action) return;
+  history.replaceState(null, '', location.pathname + location.hash);
+  if (['toggle', 'start', 'pause', 'skip', 'stop'].includes(action)) api.command({ action });
+}
+
+// ---------------------------------------------------------------------------
+// Sign in
+// ---------------------------------------------------------------------------
+
+function showAuth() {
+  let mode = store.config?.signup_allowed ? 'register' : 'login';
+  const draw = (error = '') => {
+    const form = h('form', { class: 'auth', onsubmit: submit },
+      h('img', { src: '/icons/icon.svg', alt: '', width: 96, height: 96 }),
+      h('h1', {}, 'Kairos'),
+      h('p', { class: 'dim' }, mode === 'register' ? 'Create your account. The timer lives on this server, so every device stays in sync.' : 'Sign in to sync your timer.'),
+      h('div', { class: 'boxed-list', style: { textAlign: 'left' } },
+        h('input', { name: 'username', placeholder: 'Username', autocomplete: 'username', required: true, minlength: 3, maxlength: 32 }),
+        h('input', { name: 'password', type: 'password', placeholder: 'Password', autocomplete: mode === 'login' ? 'current-password' : 'new-password', required: true, minlength: 8 })),
+      error ? h('p', { class: 'error' }, error) : null,
+      h('button', { class: 'suggested pill' }, mode === 'login' ? 'Sign In' : 'Create Account'),
+      store.config?.signup_allowed
+        ? h('button', { type: 'button', class: 'flat', onclick: () => { mode = mode === 'login' ? 'register' : 'login'; draw(); } }, mode === 'login' ? 'Create an account' : 'I already have an account')
+        : null,
+    );
+    clear($('#app'), h('main', { class: 'auth-wrap' }, form));
+    form.querySelector('input').focus();
+  };
+  const submit = async (e) => {
+    e.preventDefault();
+    const f = e.target.elements;
+    try {
+      const res = await api.post(`/api/auth/${mode}`, {
+        username: f.username.value.trim(),
+        password: f.password.value,
+        device_name: deviceName(),
+        device_kind: 'web',
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      });
+      api.setToken(res.token);
+      await startApp();
+    } catch (err) {
+      draw(err.message);
+    }
+  };
+  draw();
+}
+
+// ---------------------------------------------------------------------------
+// Shell: header bar + routing
+// ---------------------------------------------------------------------------
+
+const header = {};
+
+function buildShell() {
+  header.start = h('div', { class: 'start' });
+  header.center = h('div', {});
+  header.offline = h('span', { class: 'offline-badge', hidden: true }, 'Offline');
+  header.menu = iconButton('menu', 'Main Menu', () => openMenu(header.menu));
+  clear($('#app'),
+    h('header', { class: 'headerbar app-header' }, header.start, header.center, h('div', { class: 'end' }, header.offline, header.menu)),
+    h('main', { id: 'view' }));
+  api.addEventListener('online', updateOnline);
+  api.addEventListener('queued', updateOnline);
+  api.addEventListener('logout', () => location.reload());
+  api.addEventListener('state', onState);
+  api.addEventListener('settings', (e) => {
+    store.settings = e.detail;
+    tickTimer(true);
+    if (preferencesMounted() && !document.activeElement?.closest('.prefs')) drawPrefs();
+  });
+  api.addEventListener('data', onData);
+  api.addEventListener('goal', (e) => {
+    toast(`Daily goal reached${e.detail > 1 ? ` — ${e.detail} days in a row!` : '!'}`, { timeout: 5000 });
+    if (prefs.sounds) sound.play('chime', prefs.focusVolume * 0.7);
+  });
+  updateOnline();
+}
+
+function route() {
+  const [name = 'timer', sub] = location.hash.replace(/^#\/?/, '').split('/');
+  const view = $('#view');
+  document.body.classList.toggle('prefs-mode', name === 'preferences');
+  document.body.classList.toggle('compact', name === 'compact');
+  const main = name === 'stats' ? 'stats' : name === 'timer' || !name ? 'timer' : null;
+  clear(header.start, main ? null : iconButton('back', 'Back', () => { location.hash = '#/timer'; }));
+  clear(header.center, main
+    ? h('nav', { class: 'view-switcher' },
+      h('a', { href: '#/timer', class: main === 'timer' ? 'active' : '' }, 'Timer'),
+      h('a', { href: '#/stats', class: main === 'stats' ? 'active' : '' }, 'Stats'))
+    : h('div', { class: 'title' }, { tasks: 'Tasks', exams: 'Exams' }[name] || ''));
+  switch (name) {
+    case 'stats': return renderStats(view);
+    case 'tasks': return renderTasks(view);
+    case 'exams': return renderExams(view);
+    case 'preferences': return renderPreferences(view, sub);
+    case 'compact': return renderCompact(view);
+    default: return renderTimer(view);
+  }
+}
+
+function updateOnline() {
+  if (header.offline) {
+    header.offline.hidden = api.online;
+    header.offline.textContent = api.queue.length ? `Offline · ${api.queue.length} pending` : 'Offline';
+  }
+}
+
+function openMenu(anchor) {
+  const s = api.snapshot?.state;
+  const active = s && (s.status === 'running' || s.status === 'paused');
+  popover(anchor, [
+    { label: 'Tasks', accel: 'T', onclick: () => { location.hash = '#/tasks'; } },
+    { label: 'Exams', accel: 'E', onclick: () => { location.hash = '#/exams'; } },
+    { label: 'Focus On…', onclick: chooseFocus },
+    { label: 'Note a Distraction…', accel: 'D', onclick: noteDistraction },
+    '-',
+    'documentPictureInPicture' in window ? { label: 'Pop Out Timer', onclick: popOut } : null,
+    { label: 'Compact View', accel: 'C', onclick: () => { location.hash = '#/compact'; } },
+    active || s?.status === 'waiting' ? { label: 'Stop', accel: 'X', onclick: () => api.command({ action: 'stop' }) } : null,
+    s?.session?.started_at ? { label: 'Reset Session', onclick: () => api.command({ action: 'reset' }).then(() => toast('Session reset')) } : null,
+    { label: 'Start Long Break', onclick: () => api.command({ action: 'start', phase: 'long_break' }) },
+    '-',
+    { label: 'Preferences', accel: ',', onclick: () => { location.hash = '#/preferences'; } },
+    { label: 'Keyboard Shortcuts', onclick: showShortcuts },
+    { label: 'About Kairos', onclick: showAbout },
+    '-',
+    { status: api.online ? `Synced as ${store.user?.username || ''}` : 'Offline — changes will sync later' },
+    { label: 'Sign Out', onclick: signOut },
+  ]);
+}
+
+function showShortcuts() {
+  dialog('Keyboard Shortcuts', h('div', {}, SHORTCUTS.map(([title, items]) => group(title, items.map(([label, key]) => row(label, h('kbd', { class: 'badge' }, key)))))));
+}
+
+function showAbout() {
+  dialog('About', h('div', { class: 'stack center', style: { alignItems: 'center' } },
+    h('img', { src: '/icons/icon.svg', alt: '', width: 96, height: 96 }),
+    h('h2', {}, 'Kairos'),
+    h('p', { class: 'dim' }, `Version ${store.config?.version || ''}`),
+    h('p', {}, 'A Pomodoro & Flowtime timer that runs in the cloud: start on your laptop, get the break reminder on your phone.'),
+    h('p', { class: 'caption' }, 'Inspired by Focus Timer for GNOME. Free software (GPL-3.0-or-later).'),
+    h('a', { href: 'https://github.com/cyborgcode/time', target: '_blank', rel: 'noopener' }, 'Source code')));
+}
+
+/** Always-on-top mini timer (Chrome / Edge Document Picture-in-Picture). */
+async function popOut() {
+  try {
+    if (pipWindow) return pipWindow.focus();
+    pipWindow = await window.documentPictureInPicture.requestWindow({ width: 340, height: 130 });
+    const doc = pipWindow.document;
+    doc.documentElement.dataset.theme = document.documentElement.dataset.theme;
+    doc.head.append(h('link', { rel: 'stylesheet', href: new URL('/styles.css', location.href).href }));
+    doc.body.className = 'pip';
+    const root = h('div', {});
+    doc.body.append(root);
+    renderCompact(root, { popout: () => { pipWindow?.close(); } });
+    pipWindow.addEventListener('pagehide', () => { pipWindow = null; });
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+async function onData(e) {
+  const kind = e.detail;
+  try {
+    if (kind === 'subjects') await loadSubjects();
+    if (kind === 'tasks') await loadTasks();
+    if (kind === 'distractions') await loadDistractions();
+    if (kind === 'exams' && examsMounted()) await loadExams();
+    if (['subjects', 'tasks'].includes(kind)) tickTimer(true);
+    if (tasksMounted() && ['tasks', 'subjects', 'distractions'].includes(kind)) drawTasks();
+    if (examsMounted() && ['exams', 'subjects'].includes(kind)) drawExams();
+    if (statsMounted() && kind === 'blocks') drawStats();
+  } catch {}
+}
+
+// ---------------------------------------------------------------------------
+// Reacting to the timer
+// ---------------------------------------------------------------------------
+
+function onState(e) {
+  const { snapshot, prev, events } = e.detail;
+  const s = snapshot.state;
+  for (const ev of events) {
+    if (ev.type === 'finished') {
+      alertFinished(ev.phase);
+      lastLocalFinish = prev?.state.block_id;
+    }
+    if (ev.type === 'about_to_end') {
+      const secs = Math.round(ev.remaining_ms / 1000);
+      toast(`${secs >= 60 ? `${Math.round(secs / 60)} min` : `${secs} s`} left`);
+      if (prefs.vibrate) navigator.vibrate?.(80);
+    }
+    if (ev.type === 'session_completed') toast(`Session complete — ${ev.pomodoros} pomodoros`, { timeout: 5000 });
+    if (ev.type === 'session_reset' && ev.expired) toast('Session reset after inactivity');
+  }
+  // A focus block just ended: refresh task counters, offer the focus rating.
+  const p = prev?.state;
+  if (p && p.phase === 'pomodoro' && (p.status === 'running' || p.status === 'paused') && p.block_id !== s.block_id) {
+    if (p.task_id) loadTasks().then(() => { if (tasksMounted()) drawTasks(); }).catch(() => {});
+    if (statsMounted()) drawStats();
+    if (timing(prev, api.now()).elapsed >= 5 * 60000 && document.visibilityState === 'visible') askReflection(p.block_id);
+  }
+  tickTimer();
+  syncAmbient();
+  syncWakeLock();
+  frame();
+}
+
+function alertFinished(phase) {
+  if (prefs.sounds) {
+    if (phase === 'pomodoro') sound.play(prefs.alertFocusEnd, prefs.focusVolume);
+    else sound.play(prefs.alertBreakEnd, prefs.breakVolume, { loud: true });
+  }
+  if (prefs.vibrate) navigator.vibrate?.(phase === 'pomodoro' ? [200, 100, 200] : [300, 120, 300, 120, 300]);
+  // Tab open in the background without push on this device: local notification.
+  if (document.visibilityState === 'hidden' && 'Notification' in window && Notification.permission === 'granted') {
+    navigator.serviceWorker?.ready.then(async (reg) => {
+      if (await reg.pushManager?.getSubscription()) return;
+      const s = api.snapshot.state;
+      reg.showNotification(phase === 'pomodoro' ? 'Pomodoro finished' : 'Break is over', {
+        body: s.status === 'running' ? `${PHASE_TITLES[s.phase]} started` : `Ready for ${PHASE_TITLES[s.phase].toLowerCase()}?`,
+        tag: 'kairos-timer', icon: '/icons/icon-192.png', badge: '/icons/badge-96.png',
+      });
+    });
+  }
+}
+
+function frame() {
+  const snap = api.snapshot;
+  if (!snap) return;
+  const s = snap.state;
+  const t = timing(snap);
+  tickTimer();
+  const active = s.status === 'running' || s.status === 'paused';
+  document.title = prefs.titleTimer && active ? `${s.status === 'paused' ? '⏸ ' : ''}${fmtClock(t.display)} – ${PHASE_TITLES[s.phase]}` : 'Kairos';
+
+  // Offline fallback: ring locally when the countdown hits zero.
+  if (s.status === 'running' && !t.countUp && t.remaining <= 0 && !api.online && lastLocalFinish !== s.block_id) {
+    lastLocalFinish = s.block_id;
+    alertFinished(s.phase);
+    api.refresh();
+  }
+  renderOverlay(s, t);
+}
+
+const TIPS = {
+  short_break: [
+    'Stand up and stretch.', 'Drink some water.', 'Look at something far away for 20 seconds.',
+    'Take a few slow, deep breaths.', 'Walk around for a minute.', 'Leave the phone alone — your brain needs the rest.',
+  ],
+  long_break: [
+    'Get some fresh air.', 'Have a proper snack.', 'Go for a short walk.',
+    'Summarise what you just studied in two sentences.', 'Tidy your desk for the next session.',
+  ],
+};
+
+function renderOverlay(s, t) {
+  const host = $('#overlay');
+  const show = prefs.breakScreen && s.phase !== 'pomodoro' && s.status === 'running' && dismissedBreak !== s.block_id
+    && document.visibilityState === 'visible' && !document.body.classList.contains('compact');
+  if (!show) {
+    if (!host.hidden) {
+      host.hidden = true;
+      clear(host);
+    }
+    return;
+  }
+  if (host.dataset.block !== s.block_id || !host.firstChild) {
+    host.dataset.block = s.block_id;
+    const tips = TIPS[s.phase];
+    let startY = null;
+    clear(host,
+      h('div', { class: 'overlay-actions' },
+        h('button', { title: 'Skip Break', 'aria-label': 'Skip break', onclick: () => api.command({ action: 'skip' }) }, icon('skip')),
+        h('button', { title: 'Close', 'aria-label': 'Close', onclick: hideOverlay }, icon('close'))),
+      h('div', {},
+        h('div', { class: 'overlay-time' }),
+        h('div', { class: 'overlay-text' }, s.phase === 'long_break' ? "It's time for a long break" : "It's time to take a break"),
+        h('div', { class: 'overlay-tip' }, tips[Math.floor(Math.random() * tips.length)])));
+    // Swipe up to dismiss, like the desktop overlay's gesture.
+    host.onpointerdown = (e) => { startY = e.clientY; };
+    host.onpointerup = (e) => { if (startY !== null && startY - e.clientY > 120) hideOverlay(); startY = null; };
+    host.hidden = false;
+  }
+  host.querySelector('.overlay-time').textContent = fmtClock(t.remaining);
+}
+
+function hideOverlay() {
+  dismissedBreak = api.snapshot?.state.block_id;
+  frame();
+}
+
+function syncAmbient() {
+  const s = api.snapshot?.state;
+  const on = s && s.status === 'running' && (s.phase === 'pomodoro' || prefs.ambientAlways) && prefs.ambient !== 'none';
+  if (on) sound.setAmbient(prefs.ambient, prefs.ambientVolume);
+  else sound.stopAmbient();
+}
+
+async function syncWakeLock() {
+  const s = api.snapshot?.state;
+  const want = prefs.wakeLock && s && s.status === 'running' && document.visibilityState === 'visible' && 'wakeLock' in navigator;
+  try {
+    if (want && !wakeLock) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    } else if (!want && wakeLock) {
+      await wakeLock.release();
+      wakeLock = null;
+    }
+  } catch {
+    wakeLock = null;
+  }
+}
+
+function shortcuts(e) {
+  if (e.target.closest('input, textarea, select, dialog, .popover') || e.metaKey || e.ctrlKey || e.altKey) return;
+  const s = api.snapshot?.state;
+  if (!s) return;
+  const go = (hash) => () => { location.hash = hash; };
+  const keys = {
+    ' ': () => api.command({ action: 'toggle' }),
+    s: () => s.status !== 'stopped' && api.command({ action: 'skip' }),
+    x: () => s.status !== 'stopped' && api.command({ action: 'stop' }),
+    r: () => s.status === 'running' && api.command({ action: 'rewind', ms: 60000 }),
+    '+': () => api.command({ action: 'extend', ms: 60000 }),
+    '=': () => api.command({ action: 'extend', ms: 60000 }),
+    '-': () => api.command({ action: 'extend', ms: -60000 }),
+    d: noteDistraction,
+    c: () => { location.hash = document.body.classList.contains('compact') ? '#/timer' : '#/compact'; },
+    1: go('#/timer'),
+    2: go('#/stats'),
+    t: go('#/tasks'),
+    e: go('#/exams'),
+    ',': go('#/preferences'),
+    Escape: () => { if (!$('#overlay').hidden) hideOverlay(); },
+  };
+  const fn = keys[e.key];
+  if (fn) {
+    e.preventDefault();
+    fn();
+  }
+}
+
+boot();
