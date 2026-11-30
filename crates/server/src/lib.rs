@@ -115,7 +115,12 @@ impl Config {
             storage,
             mode,
             signup,
-            vapid_subject: env_or("KAIROS_VAPID_SUBJECT", "mailto:admin@localhost"),
+            // Push services need a contact; Apple rejects placeholder addresses,
+            // so fall back to the site's own https URL when we know it.
+            vapid_subject: env("KAIROS_VAPID_SUBJECT")
+                .or_else(|| env("KAIROS_PUBLIC_URL"))
+                .or_else(|| env("VERCEL_PROJECT_PRODUCTION_URL").map(|h| format!("https://{h}")))
+                .unwrap_or_else(|| "mailto:admin@localhost".into()),
             allow_private_webhooks: env_or("KAIROS_WEBHOOKS_ALLOW_PRIVATE", "0") == "1",
         })
     }

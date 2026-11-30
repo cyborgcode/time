@@ -127,7 +127,7 @@ Everything below fits in free plans: Vercel Hobby, Turso Free and Upstash QStash
    |---|---|
    | `TURSO_DATABASE_URL` | the `libsql://…` URL |
    | `TURSO_AUTH_TOKEN` | the token |
-   | `KAIROS_VAPID_SUBJECT` | `mailto:` + your email (push services require a contact) |
+   | `KAIROS_VAPID_SUBJECT` | optional: `mailto:` + your email (defaults to your site's address) |
 
    Click **Deploy**. The first build compiles the Rust function and takes a few minutes.
 3. **Phone notifications with every device closed (optional but recommended).**
