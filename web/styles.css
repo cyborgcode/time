@@ -83,6 +83,7 @@ body {
   overscroll-behavior: none;
 }
 [hidden] { display: none !important; }
+[data-theme="dark"] .logo-light, [data-theme="light"] .logo-dark { display: none; }
 input, textarea, select, pre, code, [contenteditable] { -webkit-user-select: text; user-select: text; }
 /* iOS zooms into fields smaller than 16px when they get focus. */
 @media (pointer: coarse) { input, textarea, select { font-size: 16px !important; } }

@@ -7,6 +7,12 @@ import { renderTimer, renderCompact, tickTimer, timerMounted, askReflection } fr
 import { renderStats, statsMounted, draw as drawStats } from './views/stats.js';
 import { renderPreferences, preferencesMounted, draw as drawPrefs, SHORTCUTS, signOut } from './views/preferences.js';
 
+/** The app icon, white or dark to match the theme (CSS shows one). */
+const logo = () => [
+  h('img', { class: 'logo logo-light', src: '/icons/icon-light.svg', alt: '', width: 96, height: 96 }),
+  h('img', { class: 'logo logo-dark', src: '/icons/icon-dark.svg', alt: '', width: 96, height: 96 }),
+];
+
 let dismissedBreak = null;
 let lastLocalFinish = null;
 let wakeLock = null;
@@ -113,7 +119,7 @@ function showAuth() {
   let mode = store.config?.signup_allowed ? 'register' : 'login';
   const draw = (error = '') => {
     const form = h('form', { class: 'auth', onsubmit: submit },
-      h('img', { src: '/icons/icon.svg', alt: '', width: 96, height: 96 }),
+      logo(),
       h('h1', {}, 'Kairos'),
       h('p', { class: 'dim' }, mode === 'register' ? 'Create your account. The timer lives on this server, so every device stays in sync.' : 'Sign in to sync your timer.'),
       store.configError ? h('div', { class: 'boxed-list', style: { padding: '14px', textAlign: 'left' } },
@@ -244,7 +250,7 @@ function showShortcuts() {
 
 function showAbout() {
   dialog('About', h('div', { class: 'stack center', style: { alignItems: 'center' } },
-    h('img', { src: '/icons/icon.svg', alt: '', width: 96, height: 96 }),
+    logo(),
     h('h2', {}, 'Kairos'),
     h('p', { class: 'dim' }, `Version ${store.config?.version || ''}`),
     h('p', {}, 'A Pomodoro, Flowtime and Infinite timer that runs in the cloud: start on your laptop, get the break reminder on your phone.'),
