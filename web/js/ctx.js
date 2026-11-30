@@ -46,7 +46,7 @@ export function applyTheme() {
   // iOS saves the home-screen icon once, when you add the app: offer the twin
   // that matches the appearance you're in at that moment.
   const touch = document.querySelector('link[rel="apple-touch-icon"]');
-  if (touch) touch.href = `/icons/apple-touch-icon${t === 'dark' ? '-dark' : ''}.png?v=3`;
+  if (touch) touch.href = `/icons/apple-touch-icon${t === 'dark' ? '-dark' : ''}.png?v=4`;
 }
 
 /**

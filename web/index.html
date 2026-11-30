@@ -13,7 +13,18 @@
   <title>Kairos</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=3">
+  <script>
+    // iOS saves the home-screen icon once, when you add the app. Put the twin
+    // that matches the appearance you're in (or the theme picked in Kairos)
+    // into the page as it loads, so it's there whenever iOS looks.
+    (function () {
+      var theme = 'system';
+      try { theme = JSON.parse(localStorage.getItem('kairos.prefs') || '{}').theme || 'system'; } catch (e) {}
+      var dark = theme === 'dark' || (theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+      document.write('<link rel="apple-touch-icon" href="/icons/apple-touch-icon' + (dark ? '-dark' : '') + '.png?v=4">');
+    })();
+  </script>
+  <noscript><link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=4"></noscript>
   <script>
     // iPhone home-screen apps can report a CSS viewport taller than the area
     // they really get (by the status bar), which let the page scroll under the
