@@ -181,9 +181,14 @@ body.prefs-mode #view { overflow: hidden; padding-bottom: 0; }
 .dial svg { width: 100%; height: 100%; display: block; }
 .ring-track { stroke: var(--track); }
 .ring-bar { stroke: var(--strong); transition: stroke-dashoffset .9s linear; }
-.dial-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.dial { --time-size: clamp(64px, 23vw, 84px); }
+.dial-center { position: absolute; inset: 0; display: grid; place-items: center; }
+.dial-under {
+  position: absolute; left: 0; right: 0; top: calc(50% + var(--time-size) * .5);
+  display: flex; flex-direction: column; align-items: center;
+}
 .time {
-  font-size: clamp(64px, 23vw, 84px); font-weight: 400; letter-spacing: -1px; line-height: 1;
+  font-size: var(--time-size, 84px); font-weight: 400; letter-spacing: -1px; line-height: 1;
   font-variant-numeric: tabular-nums; font-feature-settings: "tnum";
 }
 .time.paused { animation: blink 2s ease-in-out infinite; }
@@ -464,15 +469,20 @@ dialog.adw-dialog.closing::backdrop { animation: fadeout .16s ease forwards; }
 /* Timer: a big dial that fits the window, centred, with the shortcuts below. */
 [data-layout="desktop"] .timer-page { max-width: 760px; justify-content: center; padding: 20px 24px 36px; }
 [data-layout="desktop"] .timer-title { text-align: center; padding-left: 0; font-size: 30px; }
-[data-layout="desktop"] .dial { max-width: clamp(300px, calc(var(--app-height, 100vh) - 330px), 540px); margin-top: 20px; container-type: inline-size; }
-[data-layout="desktop"] .time { font-size: 24cqw; letter-spacing: -.02em; }
-[data-layout="desktop"] .state-caption { font-size: 16px; margin-top: 10px; }
-[data-layout="desktop"] .session-bars { gap: 12px; margin-top: 18px; }
-[data-layout="desktop"] .session-bars span { width: 64px; height: 6px; }
-[data-layout="desktop"] .timer-controls { gap: 64px; margin-top: 30px; }
-[data-layout="desktop"] .timer-controls .main { width: 88px; height: 88px; }
+[data-layout="desktop"] .timer-page { --dial: clamp(300px, calc(var(--app-height, 100vh) - 330px), 540px); }
+[data-layout="desktop"] .dial { max-width: var(--dial); margin-top: 20px; container-type: inline-size; --time-size: 24cqw; }
+[data-layout="desktop"] .time { letter-spacing: -.02em; }
+/* Everything below scales with the dial, so a smaller window stays in proportion. */
+[data-layout="desktop"] .state-caption { font-size: clamp(14px, 3cqw, 17px); margin-top: 2.4cqw; }
+[data-layout="desktop"] .session-bars { gap: 2.2cqw; margin-top: 4cqw; }
+[data-layout="desktop"] .session-bars span { width: 10.5cqw; height: max(5px, 1.1cqw); }
+[data-layout="desktop"] .session-bars.many span { width: 4.6cqw; }
+[data-layout="desktop"] .timer-controls { gap: calc(var(--dial) * .12); margin-top: calc(var(--dial) * .055); }
+[data-layout="desktop"] .timer-controls .main { width: calc(var(--dial) * .16); height: calc(var(--dial) * .16); min-width: 74px; min-height: 74px; }
 [data-layout="desktop"] .timer-controls .main .icon-svg { width: 30px; height: 30px; }
 [data-layout="desktop"] .timer-controls .side { width: 56px; height: 56px; }
+[data-layout="desktop"] .timer-controls .side .icon-svg { width: 28px; height: 28px; }
+[data-layout="desktop"] .rewind-icon small { font-size: 11px; bottom: -5px; right: -8px; }
 [data-layout="desktop"] .kbd-hint { display: flex; justify-content: center; flex-wrap: wrap; gap: 6px 18px; margin-top: 22px; color: var(--dim); font-size: 13px; }
 .kbd-hint span { display: inline-flex; align-items: center; gap: 6px; }
 .kbd-hint kbd {

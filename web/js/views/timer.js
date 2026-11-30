@@ -31,7 +31,9 @@ export function renderTimer(root) {
       refs.title,
       h('div', { class: 'dial' },
         svg('svg', { viewBox: '0 0 340 340' }, svg('circle', { cx: 170, cy: 170, r: R, class: 'ring-track', fill: 'none', 'stroke-width': 5 }), bar),
-        h('div', { class: 'dial-center' }, refs.time, refs.bars, refs.caption)),
+        // The time sits exactly in the middle of the ring; the session bars and
+        // the caption hang below it without pushing it up.
+        h('div', { class: 'dial-center' }, refs.time, h('div', { class: 'dial-under' }, refs.bars, refs.caption))),
       refs.controls,
       refs.hint, // keyboard shortcuts, shown on computers
     ));
