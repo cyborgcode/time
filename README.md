@@ -138,8 +138,12 @@ Everything below fits in free plans: Vercel Hobby, Turso Free and Upstash QStash
 4. Open `https://<your-project>.vercel.app`. The first account you create is the owner;
    set `KAIROS_SIGNUP=open` if friends should be able to join.
 
-Tip: in *Project → Settings → Functions*, choose the function region closest to your
-Turso database (e.g. both in Frankfurt) for snappier buttons.
+Tips:
+- Use the **production domain** (e.g. `https://<project>.vercel.app`) on your devices. With
+  Vercel's default *Standard Protection*, preview and per-deployment URLs ask for a Vercel login,
+  but the production domain is public.
+- In *Project → Settings → Functions*, choose the function region closest to your Turso
+  database (e.g. both in Frankfurt) for snappier buttons.
 
 #### Option B — Self-hosting
 

@@ -31,8 +31,10 @@ async function boot() {
   document.addEventListener('keydown', () => sound.unlock(), { capture: true, once: true });
   try {
     store.config = await api.get('/api/config');
-  } catch {
+  } catch (e) {
     store.config = { signup_allowed: false, version: '' };
+    // e.g. a fresh Vercel deployment without a database yet: say so.
+    if (e.status === 503) store.configError = e.message;
   }
   api.setRealtime(store.config.realtime);
   if (!api.token) return showAuth();
@@ -81,6 +83,8 @@ function showAuth() {
       h('img', { src: '/icons/icon.svg', alt: '', width: 96, height: 96 }),
       h('h1', {}, 'Kairos'),
       h('p', { class: 'dim' }, mode === 'register' ? 'Create your account. The timer lives on this server, so every device stays in sync.' : 'Sign in to sync your timer.'),
+      store.configError ? h('div', { class: 'boxed-list', style: { padding: '14px', textAlign: 'left' } },
+        h('strong', {}, 'Server setup needed'), h('p', { class: 'dim small', style: { marginTop: '6px' } }, store.configError)) : null,
       h('div', { class: 'boxed-list', style: { textAlign: 'left' } },
         h('input', { name: 'username', placeholder: 'Username', autocomplete: 'username', required: true, minlength: 3, maxlength: 32 }),
         h('input', { name: 'password', type: 'password', placeholder: 'Password', autocomplete: mode === 'login' ? 'current-password' : 'new-password', required: true, minlength: 8 })),
