@@ -18,6 +18,7 @@
 pub mod api;
 mod auth;
 pub mod db;
+mod demo;
 mod error;
 pub mod hub;
 mod push;

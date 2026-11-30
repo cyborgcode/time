@@ -10,7 +10,7 @@ import Clutter from 'gi://Clutter';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {timing, formatClock, formatDuration} from './client.js';
+import {timing, formatClock, formatDuration, isInfinite, sessionTotals} from './client.js';
 
 const TITLES = {pomodoro: 'Pomodoro', short_break: 'Short Break', long_break: 'Long Break'};
 
@@ -64,7 +64,8 @@ class KairosIndicator extends PanelMenu.Button {
         const controls = new St.BoxLayout({style_class: 'kairos-card-controls', x_align: Clutter.ActorAlign.CENTER});
         this._rewindBtn = this._iconButton(this._ext.icon('kairos-rewind-symbolic'), 'Rewind 1 minute', () => this._ext.command({action: 'rewind', ms: 60000}));
         this._mainBtn = this._iconButton(Gio.ThemedIcon.new('media-playback-start-symbolic'), 'Start', () => this._toggle());
-        this._skipBtn = this._iconButton(Gio.ThemedIcon.new('media-skip-forward-symbolic'), 'Skip', () => this._ext.command({action: 'skip'}));
+        // Skip, or Stop in Infinite mode.
+        this._skipBtn = this._iconButton(Gio.ThemedIcon.new('media-skip-forward-symbolic'), 'Skip', () => this._ext.command({action: this._infinite ? 'stop' : 'skip'}));
         controls.add_child(this._rewindBtn);
         controls.add_child(this._mainBtn);
         controls.add_child(this._skipBtn);
@@ -92,13 +93,10 @@ class KairosIndicator extends PanelMenu.Button {
 
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
-        const start = new PopupMenu.PopupSubMenuMenuItem('Start');
+        this._startMenu = new PopupMenu.PopupSubMenuMenuItem('Start');
         for (const [phase, label] of Object.entries(TITLES))
-            start.menu.addAction(label, () => this._ext.command({action: 'start', phase}));
-        this.menu.addMenuItem(start);
-
-        this._focusMenu = new PopupMenu.PopupSubMenuMenuItem('Focus On');
-        this.menu.addMenuItem(this._focusMenu);
+            this._startMenu.menu.addAction(label, () => this._ext.command({action: 'start', phase}));
+        this.menu.addMenuItem(this._startMenu);
 
         this._stopItem = this.menu.addAction('Stop', () => this._ext.command({action: 'stop'}));
         this._resetItem = this.menu.addAction('Reset Session', () => this._ext.command({action: 'reset'}));
@@ -120,11 +118,8 @@ class KairosIndicator extends PanelMenu.Button {
     }
 
     _toggle() {
-        const s = this._client.snapshot?.state;
-        if (!s)
-            return;
-        const action = {stopped: 'start', waiting: 'start', running: 'pause', paused: 'resume'}[s.status];
-        this._ext.command({action});
+        if (this._client.snapshot)
+            this._ext.toggle();
     }
 
     async _onMenuOpened() {
@@ -132,36 +127,13 @@ class KairosIndicator extends PanelMenu.Button {
         if (!this._client.configured)
             return;
         try {
-            const [summary, subjects, tasks] = await Promise.all([
-                this._client.request('GET', '/api/stats/summary'),
-                this._client.request('GET', '/api/subjects'),
-                this._client.request('GET', '/api/tasks?done_days=0'),
-            ]);
+            const summary = await this._client.request('GET', '/api/stats/summary');
             const goal = summary.goal_ms ? ` of ${formatDuration(summary.goal_ms)}` : '';
             const streak = summary.streak.current ? ` · ${summary.streak.current}-day streak` : '';
             this._statsItem.label.text = `Today: ${formatDuration(summary.today_focus_ms)}${goal}${streak}`;
-            this._fillFocusMenu(subjects, tasks);
         } catch (e) {
             this._statsItem.label.text = 'Stats';
         }
-    }
-
-    _fillFocusMenu(subjects, tasks) {
-        const s = this._client.snapshot?.state;
-        const menu = this._focusMenu.menu;
-        menu.removeAll();
-        const add = (label, subjectId, taskId) => {
-            const item = menu.addAction(label, () => this._ext.command({action: 'set_focus', subject_id: subjectId, task_id: taskId}));
-            if (s && s.subject_id === subjectId && s.task_id === taskId)
-                item.setOrnament(PopupMenu.Ornament.CHECK);
-            else
-                item.setOrnament(PopupMenu.Ornament.NONE);
-        };
-        add('Nothing in particular', null, null);
-        for (const subject of subjects.filter(x => !x.archived))
-            add(subject.name, subject.id, null);
-        for (const task of tasks.filter(t => !t.done).slice(0, 12))
-            add(`  ${task.title}  (${task.pomodoros}/${task.estimate})`, task.subject_id ?? null, task.id);
     }
 
     // --- updates -------------------------------------------------------------
@@ -188,7 +160,11 @@ class KairosIndicator extends PanelMenu.Button {
         const s = snap.state;
         const t = timing(snap, this._client.now());
         const active = s.status === 'running' || s.status === 'paused';
-        const text = formatClock(t.display);
+        const infinite = isInfinite(snap, this._client.settings);
+        this._infinite = infinite;
+        const totals = infinite ? sessionTotals(snap, t) : null;
+        const onBreak = s.phase !== 'pomodoro' && s.status !== 'stopped';
+        const text = formatClock(infinite ? (onBreak ? totals.rest : totals.active) : t.display);
         this._label.text = s.status === 'paused' ? `${text}` : text;
         this._label.visible = type !== 'icon' && !(this._settings.get_boolean('hide-when-stopped') && s.status === 'stopped');
         this._label.opacity = s.status === 'paused' ? 140 : 255;
@@ -197,33 +173,50 @@ class KairosIndicator extends PanelMenu.Button {
 
         this._title.text = s.open_ended && s.phase === 'pomodoro' ? 'Flow' : TITLES[s.phase];
         this._time.text = text;
-        const caption = {
+        let caption = {
             stopped: '',
             running: '',
             paused: 'Paused',
             waiting: s.phase === 'pomodoro' ? 'Break is over' : 'Pomodoro is over',
         }[s.status];
+        if (infinite) {
+            this._title.text = s.status === 'stopped' ? (totals.total ? 'Last Session' : 'Infinite')
+                : s.status === 'paused' ? 'Paused' : onBreak ? 'Break' : 'Active';
+            caption = onBreak ? `Active ${formatClock(totals.active)}` : totals.rest ? `Break ${formatClock(totals.rest)}` : '';
+        }
         const pending = this._client.pending ? ` · ${this._client.pending} to sync` : '';
         this._subtitle.text = this._client.online ? caption : `${caption ? `${caption} · ` : ''}Offline${pending}`;
         this._subtitle.visible = this._subtitle.text !== '';
 
-        const icon = s.status === 'running' ? 'media-playback-pause-symbolic' : 'media-playback-start-symbolic';
+        const pausing = s.status === 'running' && !(infinite && onBreak);
+        const icon = pausing ? 'media-playback-pause-symbolic' : 'media-playback-start-symbolic';
         this._mainBtn.child.gicon = Gio.ThemedIcon.new(icon);
-        this._mainBtn.accessible_name = s.status === 'running' ? 'Pause' : 'Start';
+        this._mainBtn.accessible_name = infinite ? (pausing ? 'Take a Break' : onBreak ? 'Back to Work' : 'Start') : pausing ? 'Pause' : 'Start';
+        this._skipBtn.child.gicon = Gio.ThemedIcon.new(infinite ? 'media-playback-stop-symbolic' : 'media-skip-forward-symbolic');
+        this._skipBtn.accessible_name = infinite ? 'Stop' : 'Skip';
+        this._rewindBtn.visible = !infinite;
+        this._startMenu.visible = !infinite;
         this._rewindBtn.reactive = s.status === 'running';
         this._rewindBtn.opacity = s.status === 'running' ? 255 : 100;
         this._skipBtn.reactive = s.status !== 'stopped';
         this._skipBtn.opacity = s.status !== 'stopped' ? 255 : 100;
         this._stopItem.visible = active || s.status === 'waiting';
-        this._resetItem.visible = !!s.session?.started_at;
+        this._resetItem.visible = !infinite && !!s.session?.started_at;
 
         const cycles = snap.cycles;
         const done = Math.min(cycles, Math.floor(s.session.score));
         this._statusItem.label.text = cycles ? `Pomodoro ${Math.min(done + (s.phase === 'pomodoro' && active ? 1 : 0), cycles) || 1} of ${cycles} · ${s.session.pomodoros} done this session` : `${s.session.pomodoros} done this session`;
-        this._statusItem.visible = s.status !== 'stopped' || s.session.pomodoros > 0;
+        this._statusItem.visible = !infinite && (s.status !== 'stopped' || s.session.pomodoros > 0);
 
-        this._progress = s.status === 'stopped' ? 0 : t.progress;
-        this._left = s.status === 'stopped' ? 1 : 1 - t.progress;
+        if (infinite) {
+            // The ring and bar show how much of the session was active.
+            const share = totals.total ? totals.active / totals.total : 1;
+            this._progress = totals.total ? share : 0;
+            this._left = share;
+        } else {
+            this._progress = s.status === 'stopped' ? 0 : t.progress;
+            this._left = s.status === 'stopped' ? 1 : 1 - t.progress;
+        }
         this._paused = s.status === 'paused';
         this._ring.queue_repaint();
         this._bar.queue_repaint();

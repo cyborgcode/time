@@ -1,12 +1,10 @@
 // Kairos PWA entry point: auth, header bar + routing, and the reactions to
 // timer events (sounds, vibration, break overlay, wake lock, window title).
 
-import { api, store, prefs, sound, applyTheme, loadSubjects, loadTasks, loadDistractions, loadExams, timing, deviceName } from './ctx.js';
-import { h, clear, $, toast, icon, iconButton, popover, dialog, group, row, fmtClock, PHASE_TITLES } from './ui.js';
-import { renderTimer, renderCompact, tickTimer, timerMounted, chooseFocus, askReflection } from './views/timer.js';
+import { api, store, prefs, sound, applyTheme, timing, isInfinite, sessionTotals, deviceName } from './ctx.js';
+import { h, clear, $, toast, icon, iconButton, popover, dialog, group, row, fmtClock, fmtHM, PHASE_TITLES, withTransition } from './ui.js';
+import { renderTimer, renderCompact, tickTimer, timerMounted, askReflection } from './views/timer.js';
 import { renderStats, statsMounted, draw as drawStats } from './views/stats.js';
-import { renderTasks, tasksMounted, draw as drawTasks, noteDistraction } from './views/tasks.js';
-import { renderExams, examsMounted, draw as drawExams } from './views/exams.js';
 import { renderPreferences, preferencesMounted, draw as drawPrefs, SHORTCUTS, signOut } from './views/preferences.js';
 
 let dismissedBreak = null;
@@ -27,6 +25,11 @@ async function boot() {
       if (e.data?.type === 'snapshot') api.applySnapshot(e.data.snapshot, [], e.data.snapshot.server_time, true);
     });
   }
+  // A native-app feel on iPhone: no pinch / double-tap zoom.
+  for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
+    document.addEventListener(type, (e) => e.preventDefault(), { passive: false });
+  }
+  document.addEventListener('touchmove', (e) => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
   document.addEventListener('pointerdown', () => sound.unlock(), { capture: true });
   document.addEventListener('keydown', () => sound.unlock(), { capture: true, once: true });
   // Start from what the device remembers; refresh in the background.
@@ -73,7 +76,7 @@ async function startApp() {
   buildShell();
   api.connect();
   api.refresh();
-  Promise.all([loadSubjects(), loadTasks()]).then(() => tickTimer(true)).catch(() => {});
+  prefetchStats();
   window.addEventListener('hashchange', route);
   if (prefs.preferCompact && !location.hash) location.hash = '#/compact';
   route();
@@ -161,13 +164,6 @@ function buildShell() {
     if (preferencesMounted() && !document.activeElement?.closest('.prefs')) drawPrefs();
   });
   api.addEventListener('data', onData);
-  // A list was refreshed in the background: redraw what shows it.
-  api.addEventListener('fresh', (e) => {
-    const kind = e.detail;
-    if (kind === 'subjects' || kind === 'tasks') tickTimer(true);
-    if (tasksMounted() && ['tasks', 'subjects', 'distractions'].includes(kind)) drawTasks();
-    if (examsMounted() && ['exams', 'subjects'].includes(kind)) drawExams();
-  });
   api.addEventListener('syncerror', (e) => toast(`Couldn't save a change: ${e.detail}`));
   api.addEventListener('goal', (e) => {
     toast(`Daily goal reached${e.detail > 1 ? ` — ${e.detail} days in a row!` : '!'}`, { timeout: 5000 });
@@ -176,7 +172,16 @@ function buildShell() {
   updateOnline();
 }
 
+let routed = false;
+
 function route() {
+  // Pages glide into each other (View Transitions); the first paint is immediate.
+  if (routed) withTransition(renderRoute);
+  else renderRoute();
+  routed = true;
+}
+
+function renderRoute() {
   const [name = 'timer', sub] = location.hash.replace(/^#\/?/, '').split('/');
   const view = $('#view');
   document.body.classList.toggle('prefs-mode', name === 'preferences');
@@ -187,11 +192,9 @@ function route() {
     ? h('nav', { class: 'view-switcher' },
       h('a', { href: '#/timer', class: main === 'timer' ? 'active' : '' }, 'Timer'),
       h('a', { href: '#/stats', class: main === 'stats' ? 'active' : '' }, 'Stats'))
-    : h('div', { class: 'title' }, { tasks: 'Tasks', exams: 'Exams' }[name] || ''));
+    : h('div', { class: 'title' }, ''));
   switch (name) {
     case 'stats': return renderStats(view);
-    case 'tasks': return renderTasks(view);
-    case 'exams': return renderExams(view);
     case 'preferences': return renderPreferences(view, sub);
     case 'compact': return renderCompact(view);
     default: return renderTimer(view);
@@ -208,17 +211,13 @@ function updateOnline() {
 function openMenu(anchor) {
   const s = api.snapshot?.state;
   const active = s && (s.status === 'running' || s.status === 'paused');
+  const infinite = store.settings?.mode === 'infinite';
   popover(anchor, [
-    { label: 'Tasks', accel: 'T', onclick: () => { location.hash = '#/tasks'; } },
-    { label: 'Exams', accel: 'E', onclick: () => { location.hash = '#/exams'; } },
-    { label: 'Focus On…', onclick: chooseFocus },
-    { label: 'Note a Distraction…', accel: 'D', onclick: noteDistraction },
-    '-',
     'documentPictureInPicture' in window ? { label: 'Pop Out Timer', onclick: popOut } : null,
     { label: 'Compact View', accel: 'C', onclick: () => { location.hash = '#/compact'; } },
     active || s?.status === 'waiting' ? { label: 'Stop', accel: 'X', onclick: () => api.command({ action: 'stop' }) } : null,
-    s?.session?.started_at ? { label: 'Reset Session', onclick: () => api.command({ action: 'reset' }).then(() => toast('Session reset')) } : null,
-    { label: 'Start Long Break', onclick: () => api.command({ action: 'start', phase: 'long_break' }) },
+    !infinite && s?.session?.started_at ? { label: 'Reset Session', onclick: () => api.command({ action: 'reset' }).then(() => toast('Session reset')) } : null,
+    infinite ? null : { label: 'Start Long Break', onclick: () => api.command({ action: 'start', phase: 'long_break' }) },
     '-',
     { label: 'Preferences', accel: ',', onclick: () => { location.hash = '#/preferences'; } },
     { label: 'Keyboard Shortcuts', onclick: showShortcuts },
@@ -238,7 +237,7 @@ function showAbout() {
     h('img', { src: '/icons/icon.svg', alt: '', width: 96, height: 96 }),
     h('h2', {}, 'Kairos'),
     h('p', { class: 'dim' }, `Version ${store.config?.version || ''}`),
-    h('p', {}, 'A Pomodoro & Flowtime timer that runs in the cloud: start on your laptop, get the break reminder on your phone.'),
+    h('p', {}, 'A Pomodoro, Flowtime and Infinite timer that runs in the cloud: start on your laptop, get the break reminder on your phone.'),
     h('p', { class: 'caption' }, 'Inspired by Focus Timer for GNOME. Free software (GPL-3.0-or-later).'),
     h('a', { href: 'https://github.com/cyborgcode/time', target: '_blank', rel: 'noopener' }, 'Source code')));
 }
@@ -262,28 +261,19 @@ async function popOut() {
 }
 
 async function onData(e) {
+  // Another device changed something: refresh what's on screen.
   const kind = e.detail;
-  if (kind === '*') {
-    // Polling only says "something changed": refresh what's visible.
-    try {
-      await Promise.all([loadSubjects(), loadTasks(), tasksMounted() ? loadDistractions() : null, examsMounted() ? loadExams() : null]);
-      tickTimer(true);
-      if (tasksMounted()) drawTasks();
-      if (examsMounted()) drawExams();
-      if (statsMounted()) drawStats();
-    } catch {}
-    return;
-  }
-  try {
-    if (kind === 'subjects') await loadSubjects();
-    if (kind === 'tasks') await loadTasks();
-    if (kind === 'distractions') await loadDistractions();
-    if (kind === 'exams' && examsMounted()) await loadExams();
-    if (['subjects', 'tasks'].includes(kind)) tickTimer(true);
-    if (tasksMounted() && ['tasks', 'subjects', 'distractions'].includes(kind)) drawTasks();
-    if (examsMounted() && ['exams', 'subjects'].includes(kind)) drawExams();
-    if (statsMounted() && kind === 'blocks') drawStats();
-  } catch {}
+  if (statsMounted() && ['*', 'blocks'].includes(kind)) drawStats();
+}
+
+/** Warm the cache for today's stats so the Stats tab opens instantly. */
+function prefetchStats() {
+  const d = new Date();
+  const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  setTimeout(() => {
+    api.get(`/api/stats?from=${day}&to=${day}`).catch(() => {});
+    api.get(`/api/blocks?from=${day}&to=${day}`).catch(() => {});
+  }, 1500);
 }
 
 // ---------------------------------------------------------------------------
@@ -307,17 +297,45 @@ function onState(e) {
     if (ev.type === 'session_completed') toast(`Session complete — ${ev.pomodoros} pomodoros`, { timeout: 5000 });
     if (ev.type === 'session_reset' && ev.expired) toast('Session reset after inactivity');
   }
-  // A focus block just ended: refresh task counters, offer the focus rating.
   const p = prev?.state;
+  // Infinite mode: Stop shows how the time was spent.
+  const infinite = p && p.open_ended && store.settings?.mode === 'infinite';
+  if (infinite && p.status === 'running' && s.status === 'stopped' && s.session.id !== lastSummary
+    && (s.session.focus_ms || 0) + (s.session.break_ms || 0) > 0) {
+    lastSummary = s.session.id;
+    showSummary(s.session);
+  }
+  // A focus block just ended: offer the focus rating.
   if (p && p.phase === 'pomodoro' && (p.status === 'running' || p.status === 'paused') && p.block_id !== s.block_id) {
-    if (p.task_id) loadTasks().then(() => { if (tasksMounted()) drawTasks(); }).catch(() => {});
     if (statsMounted()) drawStats();
-    if (timing(prev, api.now()).elapsed >= 5 * 60000 && document.visibilityState === 'visible') askReflection(p.block_id);
+    if (!infinite && timing(prev, api.now()).elapsed >= 5 * 60000 && document.visibilityState === 'visible') askReflection(p.block_id);
   }
   tickTimer();
   syncAmbient();
   syncWakeLock();
   frame();
+}
+
+let lastSummary = null;
+
+/** "1h 12m", or "4m 05s" for short runs so a quick test isn't all zeros. */
+function fmtSpent(ms) {
+  if (ms >= 3600000) return fmtHM(ms);
+  const secs = Math.round(ms / 1000);
+  return `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, '0')}s`;
+}
+
+function showSummary(session) {
+  const active = session.focus_ms || 0;
+  const rest = session.break_ms || 0;
+  const total = active + rest;
+  const share = total ? Math.round((active / total) * 100) : 0;
+  const stat = (label, value) => h('div', {}, h('div', { class: 'label' }, label), h('div', { class: 'value' }, value));
+  dialog('Session Summary', h('div', { class: 'stack' },
+    h('div', { class: 'stat-grid summary-grid' }, stat('Active', fmtSpent(active)), stat('Break', fmtSpent(rest))),
+    h('div', { class: 'progress summary-bar' }, h('i', { style: { width: `${share}%` } })),
+    h('p', { class: 'caption center' }, `${fmtSpent(total)} in total · ${share}% active`)),
+  [{ label: 'Done', style: 'suggested', value: () => true }]);
 }
 
 function alertFinished(phase) {
@@ -346,7 +364,12 @@ function frame() {
   const t = timing(snap);
   tickTimer();
   const active = s.status === 'running' || s.status === 'paused';
-  document.title = prefs.titleTimer && active ? `${s.status === 'paused' ? '⏸ ' : ''}${fmtClock(t.display)} – ${PHASE_TITLES[s.phase]}` : 'Kairos';
+  let label = `${fmtClock(t.display)} – ${PHASE_TITLES[s.phase]}`;
+  if (isInfinite(snap)) {
+    const tot = sessionTotals(snap, t);
+    label = s.phase === 'pomodoro' ? `${fmtClock(tot.active)} – Active` : `${fmtClock(tot.rest)} – Break`;
+  }
+  document.title = prefs.titleTimer && active ? `${s.status === 'paused' ? '⏸ ' : ''}${label}` : 'Kairos';
 
   // Ring locally the moment the countdown hits zero when there's no push
   // channel (polling or offline); the server catches up right after.
@@ -371,15 +394,22 @@ const TIPS = {
 
 function renderOverlay(s, t) {
   const host = $('#overlay');
-  const show = prefs.breakScreen && s.phase !== 'pomodoro' && s.status === 'running' && dismissedBreak !== s.block_id
+  const show = prefs.breakScreen && s.phase !== 'pomodoro' && s.status === 'running' && !s.open_ended && dismissedBreak !== s.block_id
     && document.visibilityState === 'visible' && !document.body.classList.contains('compact');
   if (!show) {
-    if (!host.hidden) {
-      host.hidden = true;
-      clear(host);
+    if (!host.hidden && !host.classList.contains('fading')) {
+      // Fade out instead of vanishing.
+      host.classList.add('fading');
+      setTimeout(() => {
+        host.hidden = true;
+        host.classList.remove('fading');
+        clear(host);
+        host.dataset.block = '';
+      }, 400);
     }
     return;
   }
+  host.classList.remove('fading');
   if (host.dataset.block !== s.block_id || !host.firstChild) {
     host.dataset.block = s.block_id;
     const tips = TIPS[s.phase];
@@ -441,12 +471,9 @@ function shortcuts(e) {
     '+': () => api.command({ action: 'extend', ms: 60000 }),
     '=': () => api.command({ action: 'extend', ms: 60000 }),
     '-': () => api.command({ action: 'extend', ms: -60000 }),
-    d: noteDistraction,
     c: () => { location.hash = document.body.classList.contains('compact') ? '#/timer' : '#/compact'; },
     1: go('#/timer'),
     2: go('#/stats'),
-    t: go('#/tasks'),
-    e: go('#/exams'),
     ',': go('#/preferences'),
     Escape: () => { if (!$('#overlay').hidden) hideOverlay(); },
   };

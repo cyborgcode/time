@@ -10,10 +10,6 @@ export const store = {
   config: null,
   user: null,
   settings: null,
-  subjects: [],
-  tasks: [],
-  exams: [],
-  distractions: [],
   summary: null,
 };
 
@@ -68,19 +64,7 @@ function swr(path, key, kind) {
   return Promise.resolve(cached);
 }
 
-export const loadSubjects = () => swr('/api/subjects', 'subjects', 'subjects');
-export const loadTasks = () => swr('/api/tasks', 'tasks', 'tasks');
-export const loadExams = () => swr('/api/exams', 'exams', 'exams');
-export const loadDistractions = () => swr('/api/distractions', 'distractions', 'distractions');
 export const loadSummary = () => swr('/api/stats/summary', 'summary', 'summary');
-
-export function subjectById(id) {
-  return store.subjects.find((s) => s.id === id);
-}
-
-export function taskById(id) {
-  return store.tasks.find((t) => t.id === id);
-}
 
 export function deviceName() {
   const ua = navigator.userAgent;
@@ -108,8 +92,24 @@ export function timing(snapshot, now = api.now()) {
   }
   elapsed = Math.max(0, elapsed);
   const remaining = Math.max(0, s.duration_ms - elapsed);
-  const countUp = s.open_ended && s.phase === 'pomodoro';
+  // Flowtime focus and both halves of Infinite mode count up.
+  const countUp = !!s.open_ended;
   const unit = (store.settings?.pomodoro_secs || 1500) * 1000;
   const progress = countUp ? (elapsed % unit) / unit : s.duration_ms ? elapsed / s.duration_ms : 0;
   return { elapsed, remaining, countUp, progress, display: countUp ? elapsed : s.status === 'stopped' || s.status === 'waiting' ? s.duration_ms : remaining };
+}
+
+/** Infinite mode: a stopwatch for work, and one for breaks. */
+export function isInfinite(snapshot) {
+  const s = snapshot.state;
+  return store.settings?.mode === 'infinite' ? s.open_ended || s.status === 'stopped' : !!s.open_ended && s.phase !== 'pomodoro';
+}
+
+/** Active and break time of the current session, live. */
+export function sessionTotals(snapshot, t = timing(snapshot)) {
+  const s = snapshot.state;
+  const live = s.status === 'running' || s.status === 'paused' ? t.elapsed : 0;
+  const active = (s.session.focus_ms || 0) + (s.phase === 'pomodoro' ? live : 0);
+  const rest = (s.session.break_ms || 0) + (s.phase === 'pomodoro' ? 0 : live);
+  return { active, rest, total: active + rest };
 }

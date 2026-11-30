@@ -80,13 +80,19 @@ function timerPage(s) {
   const session = cycles * pom + (cycles - 1) * short + long;
   const breaks = (cycles - 1) * short + long;
   const flow = s.mode === 'flowtime';
+  const infinite = s.mode === 'infinite';
+  const modeHelp = {
+    pomodoro: 'Fixed focus blocks followed by breaks.',
+    flowtime: 'Focus as long as you flow. The break is proportional to the focus time.',
+    infinite: 'Start counts your active time. Pause counts break time until you resume. Stop shows both.',
+  };
   return [
     group('Mode', [
-      comboRow('Timer', s.mode, { pomodoro: 'Pomodoro', flowtime: 'Flowtime' }, (v) => save({ mode: v }), {
-        subtitle: flow ? 'Focus as long as you flow. The break is proportional to the focus time.' : 'Fixed focus blocks followed by breaks.',
+      comboRow('Timer', s.mode, { pomodoro: 'Pomodoro', flowtime: 'Flowtime', infinite: 'Infinite' }, (v) => save({ mode: v }), {
+        subtitle: modeHelp[s.mode] || modeHelp.pomodoro,
       }),
     ]),
-    flow
+    infinite ? null : flow
       ? group('Flowtime', [
         sliderRow('Break Length', s.flow_break_ratio, { min: 2, max: 10, step: 0.5, format: (v) => `1 minute per ${v} minutes of focus`, onchange: (v) => save({ flow_break_ratio: v }) }),
         sliderRow('Shortest Break', s.flow_min_break_secs / 60, { min: 1, max: 30, format: minutes, onchange: (v) => save({ flow_min_break_secs: v * 60 }) }),
@@ -104,7 +110,7 @@ function timerPage(s) {
           h('div', {}, h('b', {}, `${Math.round((breaks / session) * 100)}%`), ' of the time will be allocated for breaks.'),
         ],
       }),
-    group('Behavior', [
+    infinite ? null : group('Behavior', [
       switchRow('Confirm Starting a Break', !s.auto_start_breaks, (v) => save({ auto_start_breaks: !v })),
       switchRow('Confirm Starting a Pomodoro', !s.auto_start_pomodoros, (v) => save({ auto_start_pomodoros: !v })),
       switchRow('Rate Your Focus After Each Pomodoro', prefs.reflect, (v) => { prefs.reflect = v; savePrefs(); }, { subtitle: 'A quick 1–5 rating and a note, shown in your stats' }),
@@ -252,8 +258,8 @@ function appearancePage() {
 
 export const SHORTCUTS = [
   ['Timer', [['Start / Pause / Resume', 'Space'], ['Skip', 'S'], ['Stop', 'X'], ['Rewind 1 Minute', 'R'], ['Add 1 Minute', '+'], ['Remove 1 Minute', '−']]],
-  ['Views', [['Timer', '1'], ['Stats', '2'], ['Tasks', 'T'], ['Exams', 'E'], ['Compact View', 'C'], ['Preferences', ',']]],
-  ['Other', [['Note a Distraction', 'D'], ['Hide Screen Overlay', 'Esc']]],
+  ['Views', [['Timer', '1'], ['Stats', '2'], ['Compact View', 'C'], ['Preferences', ',']]],
+  ['Other', [['Hide Screen Overlay', 'Esc']]],
 ];
 
 function keycap(k) {
@@ -369,9 +375,34 @@ function accountPage() {
       row('Change Password', icon('next'), { onclick: changePassword }),
       row('Export All Data', icon('next'), { onclick: () => { location.hash = '#/stats'; toast('Use “Export All” at the bottom of Stats'); } }),
     ]),
+    group('Sample Data', [
+      row('Load Sample Data', icon('next'), { subtitle: 'Six weeks of made-up study sessions to explore Stats with', onclick: loadSample }),
+      row('Remove Sample Data', icon('next'), { subtitle: 'Your own sessions are kept', onclick: removeSample }),
+    ]),
     group(null, [row(h('span', { style: { color: 'var(--destructive)', fontWeight: 700 } }, 'Sign Out'), null, { onclick: signOut })]),
     h('p', { class: 'caption center' }, `Kairos ${store.config?.version || ''} — your data lives on your own server.`),
   ];
+}
+
+async function loadSample() {
+  if (!api.online) return toast('Connect to the internet to load sample data');
+  try {
+    const r = await api.post('/api/demo');
+    toast('Added six weeks of sample data');
+    location.hash = '#/stats';
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+async function removeSample() {
+  if (!(await confirmDialog('Remove Sample Data?', 'Only the sample sessions are deleted.', 'Remove'))) return;
+  try {
+    await api.del('/api/demo');
+    toast('Sample data removed');
+  } catch (e) {
+    toast(e.message);
+  }
 }
 
 async function changePassword() {

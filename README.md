@@ -1,6 +1,6 @@
 # Kairos — a focus timer that lives in the cloud
 
-Kairos is a Pomodoro & Flowtime timer for students, inspired by
+Kairos is a Pomodoro, Flowtime and Infinite timer for students, inspired by
 [Focus Timer](https://github.com/focustimerhq/FocusTimer) (formerly *gnome-pomodoro*).
 The difference: **the timer runs on your server**, not on a device.
 
@@ -99,15 +99,17 @@ On Vercel nothing runs between requests, so:
   including **Start break / Skip** buttons in the notification.
 - **Flowtime mode**: focus as long as you're in the zone; the break is proportional,
   $b = \operatorname{clamp}\!\left(\tfrac{f}{r},\, b_\text{min},\, b_\text{max}\right)$ with $r = 5$ by default.
-- **Subjects & tasks** with pomodoro estimates ("3 🍅") and actual counts. Start focusing on a task in one tap.
-- **Exams & deadlines**: countdown plus a study-hours target. Kairos tells you how much is left per day,
-  $h_\text{day} = \dfrac{H_\text{target} - H_\text{done}}{\text{days left}}$.
+- **Infinite mode**: press Start and it counts your active time; press Pause and it counts break
+  time instead, until you resume. Stop shows both totals and your active share,
+  $\text{active share} = \dfrac{T_\text{active}}{T_\text{active} + T_\text{break}}$.
+  On GNOME, locking the screen or walking away switches to Break, and coming back resumes.
 - **Daily goal & streaks**, plus **best focus hours** insight ("you focus best 9–11 AM").
-- **Distraction inbox**: press `D`, jot down the thought, get back to work, and deal with it later.
 - **Focus rating** after each pomodoro (optional), shown in the day log.
 - **Offline-tolerant**: button presses made offline are replayed with the time they happened.
 - Presets: 25/5, 50/10, 52/17, 90/20 "exam sprint", 15/3.
 - CSV and full JSON export. Your data lives on **your** server.
+- **Sample data**: Preferences → Account → *Load Sample Data* adds six weeks of made-up study
+  sessions so you can explore Stats; *Remove Sample Data* deletes only those.
 
 ## Getting started
 
@@ -214,7 +216,6 @@ cargo install --path crates/cli
 kairos login --server https://kairos.example.com
 kairos toggle                     # bind to any key
 kairos status --watch --format '{icon} {time}'      # waybar / polybar / tmux
-kairos note "email the professor about the lab"     # distraction inbox
 kairos hook --on start,finish --exec 'notify-send "Kairos" "$KAIROS_EVENT: $KAIROS_PHASE"'
 ```
 
@@ -228,7 +229,7 @@ when it comes back:
   sounds play and the break overlay opens exactly on time.
 - The last timer state, settings and lists are cached (browser storage /
   `~/.cache/kairos-gnome/state.json`), so the apps also open offline.
-- Every change (start, pause, skip, ±1 min, tasks, notes, settings…) goes into an outbox
+- Every change (start, pause, skip, ±1 min, settings…) goes into an outbox
   with the time it happened and is **replayed in order** when the server is reachable.
   Items created offline get temporary ids that are swapped for the real ones.
 - The header / panel shows *Offline · N to sync* until everything is sent.
@@ -244,10 +245,10 @@ After changing `crates/core`, rebuild the device engine with `tools/build-wasm.s
 | Key | Action | Key | Action |
 |---|---|---|---|
 | <kbd>Space</kbd> | Start / pause / resume | <kbd>1</kbd> / <kbd>2</kbd> | Timer / Stats |
-| <kbd>S</kbd> | Skip | <kbd>T</kbd> / <kbd>E</kbd> | Tasks / Exams |
-| <kbd>X</kbd> | Stop | <kbd>C</kbd> | Compact view |
-| <kbd>R</kbd> | Rewind 1 minute | <kbd>D</kbd> | Note a distraction |
-| <kbd>+</kbd> / <kbd>−</kbd> | Add / remove a minute | <kbd>,</kbd> | Preferences |
+| <kbd>S</kbd> | Skip | <kbd>C</kbd> | Compact view |
+| <kbd>X</kbd> | Stop | <kbd>,</kbd> | Preferences |
+| <kbd>R</kbd> | Rewind 1 minute | <kbd>Esc</kbd> | Hide the break overlay |
+| <kbd>+</kbd> / <kbd>−</kbd> | Add / remove a minute | | |
 
 ## API
 
@@ -261,7 +262,8 @@ Every client uses the same small API, so you can script anything with a device t
 | `GET /api/ws?token=…` | Live state (WebSocket, self-hosted) |
 | `GET /api/sync` | Timer + settings + list-change counter (polling, serverless) |
 | `GET/PUT /api/settings` | Synced settings |
-| `/api/subjects`, `/api/tasks`, `/api/exams`, `/api/distractions`, `/api/blocks` | Study data (CRUD) |
+| `/api/blocks` | Session history |
+| `POST /api/demo` · `DELETE /api/demo` | Load / remove sample data |
 | `GET /api/stats?from=YYYY-MM-DD&to=…`, `GET /api/stats/summary` | Statistics |
 | `GET /api/export/blocks.csv`, `GET /api/export/all.json` | Your data |
 | `/api/webhooks` | Signed webhooks (`X-Kairos-Signature: sha256=…`) |

@@ -1,6 +1,6 @@
 // Timer page and compact view, laid out like Focus Timer.
 
-import { api, store, prefs, timing, subjectById, taskById, sound } from '../ctx.js';
+import { api, store, prefs, timing, isInfinite, sessionTotals, sound } from '../ctx.js';
 import { h, svg, clear, icon, fmtClock, PHASE_TITLES, dialog, toast } from '../ui.js';
 
 // Every mounted timer (main page, compact page, pop-out window).
@@ -18,7 +18,6 @@ export function renderTimer(root) {
     root,
     compact: false,
     title: h('h1', { class: 'timer-title' }),
-    subtitle: h('div', { class: 'timer-subtitle', onclick: () => chooseFocus() }),
     time: h('div', { class: 'time' }),
     caption: h('div', { class: 'state-caption' }),
     bars: h('div', { class: 'session-bars' }),
@@ -29,7 +28,6 @@ export function renderTimer(root) {
   clear(root,
     h('div', { class: 'page timer-page' },
       refs.title,
-      refs.subtitle,
       h('div', { class: 'dial' },
         svg('svg', { viewBox: '0 0 340 340' }, svg('circle', { cx: 170, cy: 170, r: R, class: 'ring-track', fill: 'none', 'stroke-width': 5 }), bar),
         h('div', { class: 'dial-center' }, refs.time, refs.bars, refs.caption)),
@@ -86,15 +84,32 @@ function update(refs, force) {
   const snap = api.snapshot;
   const s = snap.state;
   const t = timing(snap);
-  refs.time.textContent = fmtClock(t.display);
+  const infinite = isInfinite(snap);
   refs.time.classList.toggle('paused', s.status === 'paused');
 
-  // The dark arc shows the time that is left; it starts full at 12 o'clock.
-  const left = s.status === 'stopped' ? 1 : t.countUp ? 1 - t.progress : 1 - t.progress;
-  if (refs.compact) refs.progress.style.width = `${(s.status === 'stopped' ? 0 : t.progress) * 100}%`;
+  let left; // share of the ring drawn, from 12 o'clock
+  let fill; // compact progress bar
+  if (infinite) {
+    // Big number: the stopwatch that is running (work or break); the ring
+    // shows how much of the session was active.
+    const tot = sessionTotals(snap, t);
+    const onBreak = s.phase !== 'pomodoro' && s.status !== 'stopped';
+    refs.time.textContent = fmtClock(onBreak ? tot.rest : tot.active);
+    left = tot.total ? tot.active / tot.total : 1;
+    fill = tot.total ? left : 0;
+    if (!refs.compact) {
+      refs.caption.textContent = onBreak ? `Active ${fmtClock(tot.active)}` : tot.rest ? `Break ${fmtClock(tot.rest)}` : '';
+    }
+  } else {
+    // The dark arc shows the time that is left; it starts full at 12 o'clock.
+    refs.time.textContent = fmtClock(t.display);
+    left = s.status === 'stopped' ? 1 : 1 - t.progress;
+    fill = s.status === 'stopped' ? 0 : t.progress;
+  }
+  if (refs.compact) refs.progress.style.width = `${fill * 100}%`;
   else refs.bar.setAttribute('stroke-dashoffset', String(C * (1 - Math.max(0, Math.min(1, left)))));
 
-  const key = `${s.status}|${s.phase}|${s.version}|${snap.cycles}|${s.open_ended}|${s.subject_id}|${s.task_id}`;
+  const key = `${infinite}|${s.status}|${s.phase}|${s.version}|${snap.cycles}|${s.open_ended}`;
   if (!force && key === refs.key) {
     if (!refs.compact) updateBars(refs, snap, t);
     return;
@@ -105,10 +120,11 @@ function update(refs, force) {
 
 function renderStatic(refs, snap, t) {
   const s = snap.state;
-  const flow = s.open_ended && s.phase === 'pomodoro';
-  refs.title.textContent = flow ? 'Flow' : PHASE_TITLES[s.phase];
   document.body.dataset.phase = s.phase;
   document.body.dataset.status = s.status;
+  if (isInfinite(snap)) return renderInfinite(refs, snap);
+  const flow = s.open_ended && s.phase === 'pomodoro';
+  refs.title.textContent = flow ? 'Flow' : PHASE_TITLES[s.phase];
 
   const mainIcon = s.status === 'running' ? 'pause' : 'play';
   const mainTitle = { stopped: 'Start', waiting: s.phase === 'pomodoro' ? 'Start Pomodoro' : 'Start Break', running: 'Pause', paused: 'Resume' }[s.status];
@@ -124,12 +140,6 @@ function renderStatic(refs, snap, t) {
   clear(refs.controls, rewind, main, skip);
 
   if (refs.compact) return;
-
-  // Subtitle: what the time is spent on (only when chosen, to keep the page clean).
-  const subj = subjectById(s.subject_id);
-  const task = taskById(s.task_id);
-  clear(refs.subtitle, subj ? h('span', { class: 'dot', style: { background: subj.color } }) : null, [subj?.name, task?.title].filter(Boolean).join(' — '));
-  refs.subtitle.hidden = !subj && !task;
 
   const captions = {
     stopped: '',
@@ -160,24 +170,28 @@ function updateBars(refs, snap, t) {
   }
 }
 
-/** Pick the subject / task the next pomodoros count toward. */
-export async function chooseFocus() {
-  const s = api.snapshot?.state;
-  if (!s) return;
-  const subject = h('select', { class: 'text' }, h('option', { value: '' }, 'No subject'),
-    store.subjects.filter((x) => !x.archived || x.id === s.subject_id).map((x) => h('option', { value: x.id, selected: x.id === s.subject_id }, x.name)));
-  const task = h('select', { class: 'text' }, h('option', { value: '' }, 'No task'),
-    store.tasks.filter((t) => !t.done || t.id === s.task_id).map((t) => h('option', { value: t.id, selected: t.id === s.task_id }, `${t.title} (${t.pomodoros}/${t.estimate})`)));
-  task.addEventListener('change', () => {
-    const t = taskById(task.value);
-    if (t?.subject_id) subject.value = t.subject_id;
-  });
-  const r = await dialog('Focus On', h('div', { class: 'stack' },
-    h('label', { class: 'stack', style: { gap: '6px' } }, h('span', { class: 'caption' }, 'Subject'), subject),
-    h('label', { class: 'stack', style: { gap: '6px' } }, h('span', { class: 'caption' }, 'Task'), task),
-    h('p', { class: 'caption' }, 'Focus time is counted toward this subject and task in your stats.')),
-  [{ label: 'Apply', style: 'suggested', value: () => ({ subject_id: subject.value || null, task_id: task.value || null }) }]);
-  if (r) api.command({ action: 'set_focus', ...r }).catch((e) => toast(e.message));
+/** Infinite mode: one button switches between work and break, Stop ends it. */
+function renderInfinite(refs, snap) {
+  const s = snap.state;
+  const tot = sessionTotals(snap);
+  const onBreak = s.phase !== 'pomodoro';
+  refs.title.textContent = s.status === 'stopped' ? (tot.total ? 'Last Session' : 'Infinite')
+    : s.status === 'paused' ? 'Paused' : onBreak ? 'Break' : 'Active';
+
+  const [mainIcon, mainTitle] = s.status === 'stopped' ? ['play', 'Start']
+    : s.status === 'paused' ? ['play', 'Resume']
+      : onBreak ? ['play', 'Back to Work'] : ['pause', 'Take a Break'];
+  const main = h('button', { class: refs.compact ? 'icon' : 'main', title: mainTitle, 'aria-label': mainTitle, onclick: cmd('toggle') }, icon(mainIcon, refs.compact ? '' : 'lg'));
+  const stop = h('button', {
+    class: refs.compact ? 'icon' : 'side', title: 'Stop and Show Summary', 'aria-label': 'Stop', disabled: s.status === 'stopped',
+    onclick: cmd('stop'),
+  }, icon('stop', refs.compact ? '' : 'lg'));
+  // An invisible twin of the Stop button keeps Start in the middle.
+  const spacer = h('button', { class: refs.compact ? 'icon' : 'side', tabindex: -1, 'aria-hidden': 'true', style: { visibility: 'hidden' } }, icon('stop', refs.compact ? '' : 'lg'));
+  clear(refs.controls, refs.compact ? null : spacer, main, stop);
+  if (refs.compact) return;
+  refs.bars.hidden = true;
+  clear(refs.bars);
 }
 
 /** After a pomodoro: optional focus rating (Preferences → Timer). */

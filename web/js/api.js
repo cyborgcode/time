@@ -85,7 +85,9 @@ export class Client extends EventTarget {
       this.catchUp();
     }).catch(() => {});
 
-    window.addEventListener('online', () => this.connect());
+    // Back online: a socket from before the outage may look open but be dead,
+    // so start a fresh one (it flushes the outbox when it opens).
+    window.addEventListener('online', () => this.reconnect());
     window.addEventListener('offline', () => this.setOnline(false));
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState !== 'visible' || !this.token) return;
@@ -425,6 +427,17 @@ export class Client extends EventTarget {
   }
 
   // --- live connection ---------------------------------------------------------
+
+  reconnect() {
+    clearTimeout(this.reconnectTimer);
+    this.retry = 0;
+    if (this.ws) {
+      const old = this.ws;
+      this.ws = null; // its onclose no longer matches: no retry from it
+      try { old.close(); } catch {}
+    }
+    this.connect();
+  }
 
   connect() {
     if (!this.token) return;

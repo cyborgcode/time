@@ -53,6 +53,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/webhooks/{id}", delete(delete_webhook))
         .route("/api/webhooks/{id}/test", post(test_webhook))
         .route("/api/ws", get(ws))
+        .route("/api/demo", post(load_demo).delete(remove_demo))
         .route("/api/sync", get(sync))
         .route("/api/cron/tick", get(cron_tick).post(cron_tick))
         .route("/api/cron/tick/{user}/{key}", get(wake_user).post(wake_user))
@@ -821,6 +822,34 @@ async fn test_webhook(State(app): State<AppState>, auth: AuthUser, Path(id): Pat
         Ok(status) => Ok(Json(json!({ "status": status }))),
         Err(e) => Ok(Json(json!({ "error": e.to_string() }))),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Sample data to explore the app with
+// ---------------------------------------------------------------------------
+
+async fn load_demo(State(app): State<AppState>, auth: AuthUser) -> AppResult<Json<Value>> {
+    let settings = app.hub.settings(&auth.user_id).await?;
+    remove_demo_rows(&app, &auth.user_id).await?;
+    let mut stmts = crate::demo::history(&auth.user_id, settings.tz(), now_ms());
+    let inserted = stmts.len();
+    while !stmts.is_empty() {
+        let rest = stmts.split_off(stmts.len().min(100));
+        app.db.pipeline(stmts).await?;
+        stmts = rest;
+    }
+    app.hub.notify_data(&auth.user_id, "blocks").await;
+    Ok(Json(json!({ "inserted": inserted })))
+}
+
+async fn remove_demo(State(app): State<AppState>, auth: AuthUser) -> AppResult<Json<Value>> {
+    let removed = remove_demo_rows(&app, &auth.user_id).await?;
+    app.hub.notify_data(&auth.user_id, "blocks").await;
+    Ok(Json(json!({ "removed": removed })))
+}
+
+async fn remove_demo_rows(app: &AppState, user_id: &str) -> AppResult<u64> {
+    app.db.execute("DELETE FROM blocks WHERE user_id = ?1 AND substr(id, 1, 5) = 'demo_'", vec![user_id.into()]).await
 }
 
 // ---------------------------------------------------------------------------

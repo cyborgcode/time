@@ -66,7 +66,10 @@
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
+/* App-like on phones: no text inflation, no double-tap zoom, no callouts. */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; touch-action: manipulation; }
 body {
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
   font-family: var(--font);
   font-size: 15px;
   background: var(--window-bg);
@@ -77,6 +80,9 @@ body {
   overscroll-behavior: none;
 }
 [hidden] { display: none !important; }
+input, textarea, select, pre, code, [contenteditable] { -webkit-user-select: text; user-select: text; }
+/* iOS zooms into fields smaller than 16px when they get focus. */
+@media (pointer: coarse) { input, textarea, select { font-size: 16px !important; } }
 h1, h2, h3, h4 { margin: 0; line-height: 1.2; font-weight: 700; }
 p { margin: 0; }
 a { color: var(--accent); }
@@ -166,7 +172,6 @@ button.link { background: none; padding: 0; min-height: 0; color: var(--accent);
 /* ---------- timer ---------- */
 .timer-page { display: flex; flex-direction: column; min-height: 100%; }
 .timer-title { font-size: 26px; font-weight: 800; padding-left: 10px; }
-.timer-subtitle { padding-left: 10px; margin-top: 2px; color: var(--dim); font-size: 14px; cursor: pointer; display: flex; align-items: center; gap: 6px; }
 .dial { position: relative; width: 100%; max-width: 340px; aspect-ratio: 1; margin: 28px auto 0; }
 .dial svg { width: 100%; height: 100%; display: block; }
 .ring-track { stroke: var(--track); }
@@ -383,4 +388,57 @@ dialog.alert h3 { font-size: 20px; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
+/* ---------- motion ---------- */
+:root { --ease-out: cubic-bezier(.22, 1, .36, 1); }
+body { transition: background-color .4s ease, color .4s ease; }
+.headerbar, .card, .boxed-list, .prefs-sidebar { transition: background-color .4s ease, color .4s ease, border-color .4s ease; }
+.ring-bar { transition: stroke-dashoffset .9s linear, stroke .4s ease; }
+.ring-track { transition: stroke .4s ease; }
+.timer-title, .state-caption { transition: color .4s ease; }
+.time { transition: color .4s ease, opacity .3s ease; }
+.progress i, .compact-progress i { transition: width .6s var(--ease-out); }
+
+/* Buttons give a little under the finger. */
+button:not(:disabled):active { transform: scale(.96); }
+.timer-controls .main:not(:disabled):active { transform: scale(.92); }
+.timer-controls button { transition: background .15s, transform .18s var(--ease-out), opacity .2s, filter .15s; }
+.timer-controls button .icon-svg { animation: icon-in .25s var(--ease-out); }
+@keyframes icon-in { from { opacity: 0; transform: scale(.6) rotate(-20deg); } }
+
+/* Pages cross-fade with a short rise (View Transitions). */
+::view-transition-old(root) { animation: vt-out .18s ease both; }
+::view-transition-new(root) { animation: vt-in .28s var(--ease-out) both; }
+@keyframes vt-out { to { opacity: 0; } }
+@keyframes vt-in { from { opacity: 0; transform: translateY(8px); } }
+@supports not (view-transition-name: none) {
+  .page { animation: page-in .3s var(--ease-out); }
+  @keyframes page-in { from { opacity: 0; transform: translateY(6px); } }
+}
+
+/* Dialogs scale in and out. */
+dialog.adw-dialog[open] { animation: dialog-in .26s var(--ease-out); }
+dialog.adw-dialog[open]::backdrop { animation: fadein .22s ease; }
+dialog.adw-dialog.closing { animation: dialog-out .16s ease forwards; pointer-events: none; }
+dialog.adw-dialog.closing::backdrop { animation: fadeout .16s ease forwards; }
+@keyframes dialog-in { from { opacity: 0; transform: translateY(10px) scale(.96); } }
+@keyframes dialog-out { to { opacity: 0; transform: scale(.97); } }
+@keyframes fadeout { to { opacity: 0; } }
+@media (max-width: 560px) {
+  /* Phones: dialogs rise from the bottom like a sheet. */
+  dialog.adw-dialog:not(.alert)[open] { animation: sheet-in .32s var(--ease-out); }
+  dialog.adw-dialog:not(.alert).closing { animation: sheet-out .2s ease forwards; }
+  @keyframes sheet-in { from { transform: translateY(40px); opacity: 0; } }
+  @keyframes sheet-out { to { transform: translateY(40px); opacity: 0; } }
+}
+
+/* Infinite-mode summary. */
+.summary-grid { margin-top: 6px; }
+.summary-grid .value { font-size: 28px; font-weight: 800; }
+.summary-bar { height: 8px; border-radius: 4px; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after, ::backdrop { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
 }

@@ -1,8 +1,8 @@
 // Stats in the Focus Timer style: day (hour bars), week (day bars), month
 // (calendar bubbles), each with a 2×2 summary grid. Extras for students
-// (goal, streak, subjects, log) sit underneath.
+// (goal, streak, log) sit underneath.
 
-import { api, store, loadSubjects, loadTasks, subjectById, taskById } from '../ctx.js';
+import { api, store } from '../ctx.js';
 import { h, clear, toast, icon, iconButton, fmtHM, fmtTime, isoDate, addDays, parseDate, isoWeek, group, row, confirmDialog, PHASE_TITLES } from '../ui.js';
 
 let root = null;
@@ -10,8 +10,6 @@ const view = { range: 'day', anchor: new Date() };
 
 export async function renderStats(el) {
   root = el;
-  if (!store.subjects.length) await loadSubjects().catch(() => {});
-  if (!store.tasks.length) await loadTasks().catch(() => {});
   await draw();
 }
 
@@ -216,7 +214,7 @@ function monthCalendar(r, from, today) {
   return h('div', { class: 'calendar' }, cells);
 }
 
-// --- extras: goal, streak, subjects, log ----------------------------------------
+// --- extras: goal, streak, log ----------------------------------------------------
 
 function extras(data, r, blocks) {
   const goal = data.goal_ms;
@@ -230,22 +228,11 @@ function extras(data, r, blocks) {
     row('Pomodoros completed', String(r.pomodoros), { subtitle: r.started_pomodoros ? `${Math.round(r.completion_rate * 100)}% of the ones you started` : null }),
     view.range !== 'day' && r.total_focus_ms ? row('Best focus hours', bestHours(r.hours)) : null,
   ]));
-  if (r.subjects.length) {
-    parts.push(group('Subjects', r.subjects.map((s) => {
-      const subj = subjectById(s.subject_id);
-      const pct = r.total_focus_ms ? (s.focus_ms / r.total_focus_ms) * 100 : 0;
-      return row(subj?.name || 'No subject', fmtHM(s.focus_ms), {
-        prefix: h('span', { class: 'dot', style: { background: subj?.color || 'var(--faint)' } }),
-        subtitle: h('div', { class: 'progress', style: { width: '100%' } }, h('i', { style: { width: `${pct}%`, background: subj?.color || 'var(--faint)' } })),
-      });
-    })));
-  }
   if (blocks && blocks.length) {
     const faces = ['', '😫', '😕', '😐', '🙂', '🤩'];
     parts.push(group('Log', blocks.slice().reverse().map((b) => {
-      const subj = subjectById(b.subject_id);
-      const task = taskById(b.task_id);
-      return row(`${PHASE_TITLES[b.phase]} · ${fmtHM(b.focus_ms)}${b.completed ? '' : ' (partial)'}`, [
+      const title = b.phase === 'pomodoro' ? 'Focus' : PHASE_TITLES[b.phase];
+      return row(`${title} · ${fmtHM(b.focus_ms)}${b.completed ? '' : ' (partial)'}`, [
         b.rating ? h('span', { title: `Focus ${b.rating}/5` }, faces[b.rating]) : null,
         h('button', { class: 'icon', title: 'Remove from history', 'aria-label': 'Remove', onclick: async () => {
           if (await confirmDialog('Remove Entry?', 'It will no longer count in your stats.', 'Remove')) {
@@ -256,8 +243,6 @@ function extras(data, r, blocks) {
       ], {
         subtitle: [
           `${fmtTime(b.started_at)} – ${fmtTime(b.ended_at)}`,
-          subj ? h('span', { class: 'tag' }, h('span', { class: 'dot', style: { background: subj.color } }), subj.name) : null,
-          task ? task.title : null,
           b.note ? `“${b.note}”` : null,
         ],
       });

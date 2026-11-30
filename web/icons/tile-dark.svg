@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs><linearGradient id="night" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a4a52"/><stop offset="1" stop-color="#242428"/></linearGradient></defs>
+  <style>.ink{fill:#f6f5f4}.inks{stroke:#f6f5f4}.track{stroke:#5a5a63}</style>
+  <rect x="40" y="54" width="432" height="422" rx="96" fill="#141417"/>
+  <rect x="40" y="36" width="432" height="422" rx="96" fill="url(#night)"/>
+  <g>
+    <rect class="ink" x="223" y="70" width="66" height="34" rx="13"/>
+    <rect class="ink" x="244" y="98" width="24" height="26"/>
+    <circle class="track" cx="256" cy="276" r="132" fill="none" stroke-width="34"/>
+    <path class="inks" d="M256 144 A132 132 0 1 1 141.7 210" fill="none" stroke-width="34" stroke-linecap="round"/>
+    <path class="inks" d="M256 276 L256 196" stroke-width="22" stroke-linecap="round"/>
+    <circle class="ink" cx="256" cy="276" r="22"/>
+  </g>
+</svg>
