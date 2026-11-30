@@ -2,7 +2,7 @@
 // timer events (sounds, vibration, break overlay, wake lock, window title).
 
 import { api, store, prefs, sound, applyTheme, timing, isInfinite, sessionTotals, deviceName } from './ctx.js';
-import { h, clear, $, toast, icon, iconButton, popover, dialog, group, row, fmtClock, fmtHM, PHASE_TITLES, withTransition } from './ui.js';
+import { h, clear, $, toast, icon, iconButton, popover, dialog, group, row, fmtClock, fmtHM, PHASE_TITLES } from './ui.js';
 import { renderTimer, renderCompact, tickTimer, timerMounted, askReflection } from './views/timer.js';
 import { renderStats, statsMounted, draw as drawStats } from './views/stats.js';
 import { renderPreferences, preferencesMounted, draw as drawPrefs, SHORTCUTS, signOut } from './views/preferences.js';
@@ -194,9 +194,16 @@ function buildShell() {
 let routed = false;
 
 function route() {
-  // Pages glide into each other (View Transitions); the first paint is immediate.
-  if (routed) withTransition(renderRoute);
-  else renderRoute();
+  // The new page is drawn at once; a very short fade keeps it from popping.
+  renderRoute();
+  if (routed) {
+    const view = $('#view');
+    view.classList.remove('entering');
+    void view.offsetWidth; // restart the fade
+    view.classList.add('entering');
+    clearTimeout(route.fade);
+    route.fade = setTimeout(() => view.classList.remove('entering'), 200);
+  }
   routed = true;
 }
 

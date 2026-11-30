@@ -89,16 +89,6 @@ export function reducedMotion() {
   return matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
-/** Swap content with a cross-fade where View Transitions exist (Safari 18+, Chrome). */
-export function withTransition(update) {
-  if (!document.startViewTransition || reducedMotion() || document.visibilityState !== 'visible') {
-    update();
-    return;
-  }
-  // Don't hand back update's promise: a slow network must not freeze the page.
-  document.startViewTransition(() => { update(); });
-}
-
 // --- formatting ---------------------------------------------------------------
 
 export function fmtClock(ms) {
@@ -192,7 +182,7 @@ export function dialog(title, body, actions = [], { alert = false } = {}) {
       resolve(v);
       // Let the closing animation play, then remove.
       dlg.classList.add('closing');
-      setTimeout(() => { dlg.close(); dlg.remove(); }, reducedMotion() ? 0 : 170);
+      setTimeout(() => { dlg.close(); dlg.remove(); }, reducedMotion() ? 0 : 110);
     };
     const primary = actions.find((a) => a.style === 'suggested') || actions[actions.length - 1];
     const form = h('form', { method: 'dialog', onsubmit: (e) => { e.preventDefault(); if (primary) close(primary.value(dlg)); } },

@@ -110,7 +110,7 @@ pre { background: var(--button); padding: 10px 12px; border-radius: 8px; white-s
 button, input, select, textarea { font: inherit; color: inherit; }
 button {
   border: 0; cursor: pointer; border-radius: 6px; min-height: 34px; padding: 5px 14px;
-  background: var(--button); font-weight: 700; transition: background .15s, transform .1s, opacity .15s;
+  background: var(--button); font-weight: 700; transition: background .12s, transform .06s, opacity .12s;
 }
 button:hover { background: var(--button-hover); }
 button:active { background: var(--button-active); }
@@ -293,8 +293,8 @@ input.spin-value::-webkit-inner-spin-button { display: none; }
 .check:checked::after { content: ""; width: 10px; height: 5px; border: 2px solid #fff; border-top: 0; border-right: 0; transform: rotate(-45deg) translate(1px, -1px); }
 
 /* switch */
-input.switch { appearance: none; width: 48px; height: 26px; border-radius: 13px; background: var(--button-active); position: relative; cursor: pointer; transition: background .2s; flex: none; margin: 0; }
-input.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: transform .2s; box-shadow: 0 2px 4px rgb(0 0 0 / 20%); }
+input.switch { appearance: none; width: 48px; height: 26px; border-radius: 13px; background: var(--button-active); position: relative; cursor: pointer; transition: background .14s; flex: none; margin: 0; }
+input.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: transform .14s; box-shadow: 0 2px 4px rgb(0 0 0 / 20%); }
 input.switch:checked { background: var(--accent-bg, #3584e4); }
 input.switch:checked::after { transform: translateX(22px); }
 
@@ -420,33 +420,27 @@ body { transition: background-color .4s ease, color .4s ease; }
 /* Buttons give a little under the finger. */
 button:not(:disabled):active { transform: scale(.96); }
 .timer-controls .main:not(:disabled):active { transform: scale(.92); }
-.timer-controls button { transition: background .15s, transform .18s var(--ease-out), opacity .2s, filter .15s; }
-.timer-controls button .icon-svg { animation: icon-in .25s var(--ease-out); }
-@keyframes icon-in { from { opacity: 0; transform: scale(.6) rotate(-20deg); } }
+.timer-controls button { transition: background .12s, transform .07s ease-out, opacity .12s, filter .12s; }
+.timer-controls button .icon-svg { animation: icon-in .14s var(--ease-out); }
+@keyframes icon-in { from { opacity: .3; transform: scale(.82); } }
 
-/* Pages cross-fade with a short rise (View Transitions). */
-::view-transition-old(root) { animation: vt-out .18s ease both; }
-::view-transition-new(root) { animation: vt-in .28s var(--ease-out) both; }
-@keyframes vt-out { to { opacity: 0; } }
-@keyframes vt-in { from { opacity: 0; transform: translateY(8px); } }
-@supports not (view-transition-name: none) {
-  .page { animation: page-in .3s var(--ease-out); }
-  @keyframes page-in { from { opacity: 0; transform: translateY(6px); } }
-}
+/* A new page is drawn at once and fades in quickly (route() in app.js). */
+#view.entering > * { animation: page-in .12s ease-out; }
+@keyframes page-in { from { opacity: .35; } }
 
 /* Dialogs scale in and out. */
-dialog.adw-dialog[open] { animation: dialog-in .26s var(--ease-out); }
-dialog.adw-dialog[open]::backdrop { animation: fadein .22s ease; }
-dialog.adw-dialog.closing { animation: dialog-out .16s ease forwards; pointer-events: none; }
-dialog.adw-dialog.closing::backdrop { animation: fadeout .16s ease forwards; }
-@keyframes dialog-in { from { opacity: 0; transform: translateY(10px) scale(.96); } }
+dialog.adw-dialog[open] { animation: dialog-in .16s var(--ease-out); }
+dialog.adw-dialog[open]::backdrop { animation: fadein .14s ease; }
+dialog.adw-dialog.closing { animation: dialog-out .1s ease forwards; pointer-events: none; }
+dialog.adw-dialog.closing::backdrop { animation: fadeout .1s ease forwards; }
+@keyframes dialog-in { from { opacity: 0; transform: translateY(6px) scale(.98); } }
 @keyframes dialog-out { to { opacity: 0; transform: scale(.97); } }
 @keyframes fadeout { to { opacity: 0; } }
 @media (max-width: 560px) {
   /* Phones: dialogs rise from the bottom like a sheet. */
-  dialog.adw-dialog:not(.alert)[open] { animation: sheet-in .32s var(--ease-out); }
-  dialog.adw-dialog:not(.alert).closing { animation: sheet-out .2s ease forwards; }
-  @keyframes sheet-in { from { transform: translateY(40px); opacity: 0; } }
+  dialog.adw-dialog:not(.alert)[open] { animation: sheet-in .2s var(--ease-out); }
+  dialog.adw-dialog:not(.alert).closing { animation: sheet-out .1s ease forwards; }
+  @keyframes sheet-in { from { transform: translateY(24px); opacity: 0; } }
   @keyframes sheet-out { to { transform: translateY(40px); opacity: 0; } }
 }
 
@@ -457,7 +451,6 @@ dialog.adw-dialog.closing::backdrop { animation: fadeout .16s ease forwards; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after, ::backdrop { animation-duration: .01ms !important; transition-duration: .01ms !important; }
-  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
 }
 
 /* ---------- computers: mouse or trackpad and a wide window ------------------
