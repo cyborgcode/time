@@ -21,6 +21,16 @@ async function boot() {
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
+    // A new version took over: switch to it now (right after opening), or the
+    // next time the app goes to the background, instead of on the next launch.
+    const hadController = !!navigator.serviceWorker.controller;
+    let refreshing = false;
+    const reload = () => { if (!refreshing) { refreshing = true; location.reload(); } };
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController) return; // first install: nothing old to replace
+      if (performance.now() < 15000 && !document.querySelector('dialog[open]')) reload();
+      else document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') reload(); });
+    });
     navigator.serviceWorker.addEventListener('message', (e) => {
       if (e.data?.type === 'snapshot') api.applySnapshot(e.data.snapshot, [], e.data.snapshot.server_time, true);
     });
@@ -29,7 +39,7 @@ async function boot() {
   for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
     document.addEventListener(type, (e) => e.preventDefault(), { passive: false });
   }
-  document.addEventListener('touchmove', (e) => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
+  preventBounce();
   document.addEventListener('pointerdown', () => sound.unlock(), { capture: true });
   document.addEventListener('keydown', () => sound.unlock(), { capture: true, once: true });
   // Start from what the device remembers; refresh in the background.
@@ -274,6 +284,40 @@ function prefetchStats() {
     api.get(`/api/stats?from=${day}&to=${day}`).catch(() => {});
     api.get(`/api/blocks?from=${day}&to=${day}`).catch(() => {});
   }, 1500);
+}
+
+/**
+ * iOS drags the whole app down (or up) with a rubber-band bounce when you
+ * swipe somewhere that can't scroll, showing a gap above the header. Only let
+ * a swipe through when it starts on something that can scroll that way.
+ */
+function preventBounce() {
+  let startX = 0;
+  let startY = 0;
+  document.addEventListener('touchstart', (e) => {
+    startX = e.touches[0].clientX;
+    startY = e.touches[0].clientY;
+  }, { passive: true });
+  document.addEventListener('touchmove', (e) => {
+    if (e.touches.length > 1) return e.preventDefault(); // pinch zoom
+    if (!e.cancelable) return; // a scroll is already under way
+    const dx = e.touches[0].clientX - startX;
+    const dy = e.touches[0].clientY - startY; // > 0: pulling down
+    const vertical = Math.abs(dy) >= Math.abs(dx);
+    for (let el = e.target; el && el !== document.body && el.nodeType === 1; el = el.parentElement) {
+      if (!vertical && el.matches('input[type=range]')) return; // dragging a slider
+      if (el === document.activeElement && el.matches('input, textarea')) return; // moving the caret
+      const style = getComputedStyle(el);
+      if (vertical && /auto|scroll/.test(style.overflowY) && el.scrollHeight > el.clientHeight + 1) {
+        const atTop = el.scrollTop <= 0;
+        const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+        if ((dy > 0 && atTop) || (dy < 0 && atBottom)) break; // would bounce the app
+        return;
+      }
+      if (!vertical && /auto|scroll/.test(style.overflowX) && el.scrollWidth > el.clientWidth + 1) return;
+    }
+    e.preventDefault();
+  }, { passive: false });
 }
 
 // ---------------------------------------------------------------------------
