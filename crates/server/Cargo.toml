@@ -5,9 +5,19 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "kairos_server"
+path = "src/lib.rs"
+
 [[bin]]
 name = "kairos-server"
 path = "src/main.rs"
+required-features = ["sqlite"]
+
+[features]
+default = ["sqlite"]
+# Local SQLite file storage (self-hosting). Vercel builds without it and uses Turso.
+sqlite = ["dep:rusqlite"]
 
 [dependencies]
 kairos-core = { path = "../core" }
@@ -17,10 +27,10 @@ chrono.workspace = true
 chrono-tz.workspace = true
 uuid.workspace = true
 axum = { version = "0.8", features = ["ws", "macros"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "fs", "net"] }
 tower-http = { version = "0.6", features = ["fs", "compression-gzip", "trace", "set-header"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.37", features = ["bundled"], optional = true }
 argon2 = "0.5"
 rand = "0.8"
 sha2 = "0.10"

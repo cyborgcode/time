@@ -11,6 +11,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
       - run: cargo build --release -p kairos-server -p kairos-cli
+      - name: Build the Vercel function
+        run: cargo build --release --bin main
   web-and-extension:
     runs-on: ubuntu-latest
     steps:

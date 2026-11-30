@@ -34,6 +34,7 @@ async function boot() {
   } catch {
     store.config = { signup_allowed: false, version: '' };
   }
+  api.setRealtime(store.config.realtime);
   if (!api.token) return showAuth();
   await startApp();
 }
@@ -230,6 +231,17 @@ async function popOut() {
 
 async function onData(e) {
   const kind = e.detail;
+  if (kind === '*') {
+    // Polling only says "something changed": refresh what's visible.
+    try {
+      await Promise.all([loadSubjects(), loadTasks(), tasksMounted() ? loadDistractions() : null, examsMounted() ? loadExams() : null]);
+      tickTimer(true);
+      if (tasksMounted()) drawTasks();
+      if (examsMounted()) drawExams();
+      if (statsMounted()) drawStats();
+    } catch {}
+    return;
+  }
   try {
     if (kind === 'subjects') await loadSubjects();
     if (kind === 'tasks') await loadTasks();
@@ -251,7 +263,8 @@ function onState(e) {
   const s = snapshot.state;
   for (const ev of events) {
     if (ev.type === 'finished') {
-      alertFinished(ev.phase);
+      // Already rung locally at zero (polling / offline)? Don't ring twice.
+      if (lastLocalFinish !== prev?.state.block_id) alertFinished(ev.phase);
       lastLocalFinish = prev?.state.block_id;
     }
     if (ev.type === 'about_to_end') {
@@ -303,8 +316,9 @@ function frame() {
   const active = s.status === 'running' || s.status === 'paused';
   document.title = prefs.titleTimer && active ? `${s.status === 'paused' ? '⏸ ' : ''}${fmtClock(t.display)} – ${PHASE_TITLES[s.phase]}` : 'Kairos';
 
-  // Offline fallback: ring locally when the countdown hits zero.
-  if (s.status === 'running' && !t.countUp && t.remaining <= 0 && !api.online && lastLocalFinish !== s.block_id) {
+  // Ring locally the moment the countdown hits zero when there's no push
+  // channel (polling or offline); the server catches up right after.
+  if (s.status === 'running' && !t.countUp && t.remaining <= 0 && (api.realtime === 'poll' || !api.online) && lastLocalFinish !== s.block_id) {
     lastLocalFinish = s.block_id;
     alertFinished(s.phase);
     api.refresh();

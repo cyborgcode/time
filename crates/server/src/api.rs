@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use crate::auth::{self, AuthUser};
 use crate::db::{Distraction, Exam, Subject, Task, User, Webhook};
 use crate::error::{AppError, AppResult};
-use crate::hub::Snapshot;
+use crate::hub::{Mode, Snapshot};
 use crate::{now_ms, webhook, AppState, Signup};
 
 pub fn router() -> Router<AppState> {
@@ -53,6 +53,9 @@ pub fn router() -> Router<AppState> {
         .route("/api/webhooks/{id}", delete(delete_webhook))
         .route("/api/webhooks/{id}/test", post(test_webhook))
         .route("/api/ws", get(ws))
+        .route("/api/sync", get(sync))
+        .route("/api/cron/tick", get(cron_tick).post(cron_tick))
+        .route("/api/cron/tick/{user}/{key}", get(wake_user).post(wake_user))
 }
 
 // ---------------------------------------------------------------------------
@@ -63,17 +66,19 @@ async fn config(State(app): State<AppState>) -> AppResult<Json<Value>> {
     Ok(Json(json!({
         "name": "Kairos",
         "version": env!("CARGO_PKG_VERSION"),
-        "signup_allowed": signup_allowed(&app)?,
+        "signup_allowed": signup_allowed(&app).await?,
         "vapid_public_key": app.push.public_key,
+        // Serverless hosts (Vercel) can't keep WebSockets open: clients poll /api/sync.
+        "realtime": if app.hub.mode() == Mode::Serverless { "poll" } else { "websocket" },
         "server_time": now_ms(),
     })))
 }
 
-fn signup_allowed(app: &AppState) -> AppResult<bool> {
+async fn signup_allowed(app: &AppState) -> AppResult<bool> {
     Ok(match app.signup {
         Signup::Open => true,
         Signup::Closed => false,
-        Signup::First => app.db.user_count()? == 0,
+        Signup::First => app.db.user_count().await? == 0,
     })
 }
 
@@ -96,11 +101,11 @@ struct Session {
     user: User,
 }
 
-fn issue_token(app: &AppState, user_id: &str, name: Option<String>, kind: Option<String>) -> AppResult<String> {
+async fn issue_token(app: &AppState, user_id: &str, name: Option<String>, kind: Option<String>) -> AppResult<String> {
     let token = auth::new_token();
     let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "Unnamed device".into());
     let kind = kind.filter(|k| ["web", "gnome", "cli", "other"].contains(&k.as_str())).unwrap_or_else(|| "web".into());
-    app.db.insert_token(&new_id(), &auth::hash_token(&token), user_id, truncate(&name, 60), &kind, now_ms())?;
+    app.db.insert_token(&new_id(), &auth::hash_token(&token), user_id, truncate(&name, 60), &kind, now_ms()).await?;
     Ok(token)
 }
 
@@ -112,19 +117,19 @@ fn truncate(s: &str, max: usize) -> &str {
 }
 
 async fn register(State(app): State<AppState>, Json(c): Json<Credentials>) -> AppResult<Json<Session>> {
-    if !signup_allowed(&app)? {
+    if !signup_allowed(&app).await? {
         return Err(AppError::Forbidden("sign-up is closed on this server".into()));
     }
     let username = c.username.trim().to_string();
     auth::validate_credentials(&username, &c.password)?;
     let hash = auth::hash_password(&c.password)?;
     let user = User { id: new_id(), username, created_at: now_ms() };
-    app.db.create_user(&user, &hash)?;
+    app.db.create_user(&user, &hash).await?;
     if let Some(tz) = c.timezone.filter(|tz| tz.parse::<chrono_tz::Tz>().is_ok()) {
         let settings = Settings { timezone: tz, ..Settings::default() };
         app.hub.update_settings(&user.id, settings).await?;
     }
-    let token = issue_token(&app, &user.id, c.device_name, c.device_kind)?;
+    let token = issue_token(&app, &user.id, c.device_name, c.device_kind).await?;
     Ok(Json(Session { token, user }))
 }
 
@@ -132,7 +137,7 @@ async fn login(State(app): State<AppState>, Json(c): Json<Credentials>) -> AppRe
     let now = now_ms();
     let username = c.username.trim().to_string();
     app.limiter.check(&username, now)?;
-    let found = app.db.user_by_name(&username)?;
+    let found = app.db.user_by_name(&username).await?;
     let verified = match &found {
         Some((_, hash)) => {
             let (password, hash) = (c.password.clone(), hash.clone());
@@ -148,7 +153,7 @@ async fn login(State(app): State<AppState>, Json(c): Json<Credentials>) -> AppRe
     match found {
         Some((user, _)) if verified => {
             app.limiter.succeed(&username);
-            let token = issue_token(&app, &user.id, c.device_name, c.device_kind)?;
+            let token = issue_token(&app, &user.id, c.device_name, c.device_kind).await?;
             Ok(Json(Session { token, user }))
         }
         _ => {
@@ -159,7 +164,7 @@ async fn login(State(app): State<AppState>, Json(c): Json<Credentials>) -> AppRe
 }
 
 async fn logout(State(app): State<AppState>, auth: AuthUser) -> AppResult<StatusCode> {
-    app.db.delete_token(&auth.user_id, &auth.token_id)?;
+    app.db.delete_token(&auth.user_id, &auth.token_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -172,30 +177,30 @@ struct PasswordChange {
 }
 
 async fn change_password(State(app): State<AppState>, auth: AuthUser, Json(p): Json<PasswordChange>) -> AppResult<StatusCode> {
-    let (user, hash) = app.db.user_by_id(&auth.user_id)?;
+    let (user, hash) = app.db.user_by_id(&auth.user_id).await?;
     if !auth::verify_password(&p.old_password, &hash) {
         return Err(AppError::Unauthorized("current password is wrong".into()));
     }
     auth::validate_credentials(&user.username, &p.new_password)?;
-    app.db.set_password(&auth.user_id, &auth::hash_password(&p.new_password)?)?;
+    app.db.set_password(&auth.user_id, &auth::hash_password(&p.new_password)?).await?;
     if p.sign_out_others {
-        app.db.delete_other_tokens(&auth.user_id, &auth.token_id)?;
+        app.db.delete_other_tokens(&auth.user_id, &auth.token_id).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn me(State(app): State<AppState>, auth: AuthUser) -> AppResult<Json<Value>> {
-    let (user, _) = app.db.user_by_id(&auth.user_id)?;
+    let (user, _) = app.db.user_by_id(&auth.user_id).await?;
     Ok(Json(json!({
         "user": user,
         "token_id": auth.token_id,
-        "settings": app.hub.settings(&auth.user_id)?,
-        "push_enabled_here": app.db.has_push_for_token(&auth.user_id, &auth.token_id)?,
+        "settings": app.hub.settings(&auth.user_id).await?,
+        "push_enabled_here": app.db.has_push_for_token(&auth.user_id, &auth.token_id).await?,
     })))
 }
 
 async fn list_devices(State(app): State<AppState>, auth: AuthUser) -> AppResult<Json<Value>> {
-    let devices = app.db.list_devices(&auth.user_id)?;
+    let devices = app.db.list_devices(&auth.user_id).await?;
     Ok(Json(json!({ "devices": devices, "current": auth.token_id })))
 }
 
@@ -208,12 +213,12 @@ struct NewDevice {
 
 /// Create a token for another device (GNOME extension, CLI, a friend's... no, yours).
 async fn create_device(State(app): State<AppState>, auth: AuthUser, Json(d): Json<NewDevice>) -> AppResult<Json<Value>> {
-    let token = issue_token(&app, &auth.user_id, Some(d.name), d.kind)?;
+    let token = issue_token(&app, &auth.user_id, Some(d.name), d.kind).await?;
     Ok(Json(json!({ "token": token })))
 }
 
 async fn delete_device(State(app): State<AppState>, auth: AuthUser, Path(id): Path<String>) -> AppResult<StatusCode> {
-    app.db.delete_token(&auth.user_id, &id)?;
+    app.db.delete_token(&auth.user_id, &id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -222,7 +227,7 @@ async fn delete_device(State(app): State<AppState>, auth: AuthUser, Path(id): Pa
 // ---------------------------------------------------------------------------
 
 async fn timer(State(app): State<AppState>, auth: AuthUser) -> AppResult<Json<Snapshot>> {
-    Ok(Json(app.hub.snapshot(&auth.user_id)?))
+    Ok(Json(app.hub.snapshot(&auth.user_id).await?))
 }
 
 #[derive(Deserialize)]
@@ -235,17 +240,17 @@ struct TimedCommand {
 }
 
 async fn timer_command(State(app): State<AppState>, auth: AuthUser, Json(c): Json<TimedCommand>) -> AppResult<Json<Snapshot>> {
-    validate_focus(&app, &auth, &c.command)?;
+    validate_focus(&app, &auth, &c.command).await?;
     Ok(Json(app.hub.command(&auth.user_id, c.command, c.at).await?))
 }
 
-fn validate_focus(app: &AppState, auth: &AuthUser, cmd: &Command) -> AppResult<()> {
+async fn validate_focus(app: &AppState, auth: &AuthUser, cmd: &Command) -> AppResult<()> {
     if let Command::SetFocus { subject_id, task_id } = cmd {
         if let Some(id) = subject_id.as_deref().filter(|s| !s.is_empty()) {
-            app.db.get_subject(&auth.user_id, id).map_err(|_| AppError::bad("unknown subject"))?;
+            app.db.get_subject(&auth.user_id, id).await.map_err(|_| AppError::bad("unknown subject"))?;
         }
         if let Some(id) = task_id.as_deref().filter(|s| !s.is_empty()) {
-            app.db.get_task(&auth.user_id, id).map_err(|_| AppError::bad("unknown task"))?;
+            app.db.get_task(&auth.user_id, id).await.map_err(|_| AppError::bad("unknown task"))?;
         }
     }
     Ok(())
@@ -287,12 +292,12 @@ async fn timer_action(
 }
 
 async fn get_settings(State(app): State<AppState>, auth: AuthUser) -> AppResult<Json<Settings>> {
-    Ok(Json(app.hub.settings(&auth.user_id)?))
+    Ok(Json(app.hub.settings(&auth.user_id).await?))
 }
 
 async fn put_settings(State(app): State<AppState>, auth: AuthUser, Json(patch): Json<Value>) -> AppResult<Json<Settings>> {
     // Accept partial updates: merge onto the current settings.
-    let current = serde_json::to_value(app.hub.settings(&auth.user_id)?).map_err(anyhow::Error::from)?;
+    let current = serde_json::to_value(app.hub.settings(&auth.user_id).await?).map_err(anyhow::Error::from)?;
     let merged = merge(current, patch, &[]);
     let settings: Settings = serde_json::from_value(merged)?;
     Ok(Json(app.hub.update_settings(&auth.user_id, settings).await?))
@@ -338,7 +343,7 @@ fn valid_color(s: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 async fn list_subjects(State(app): State<AppState>, auth: AuthUser) -> AppResult<Json<Vec<Subject>>> {
-    Ok(Json(app.db.list_subjects(&auth.user_id)?))
+    Ok(Json(app.db.list_subjects(&auth.user_id).await?))
 }
 
 fn check_subject(s: &mut Subject) -> AppResult<()> {
@@ -353,8 +358,8 @@ async fn create_subject(State(app): State<AppState>, auth: AuthUser, Json(mut s)
     s.id = new_id();
     s.created_at = now_ms();
     check_subject(&mut s)?;
-    app.db.upsert_subject(&auth.user_id, &s)?;
-    app.hub.notify_data(&auth.user_id, "subjects");
+    app.db.upsert_subject(&auth.user_id, &s).await?;
+    app.hub.notify_data(&auth.user_id, "subjects").await;
     Ok(Json(s))
 }
 
@@ -364,21 +369,21 @@ async fn update_subject(
     Path(id): Path<String>,
     Json(patch): Json<Value>,
 ) -> AppResult<Json<Subject>> {
-    let current = app.db.get_subject(&auth.user_id, &id)?;
+    let current = app.db.get_subject(&auth.user_id, &id).await?;
     let mut s = apply_patch(&current, patch)?;
     check_subject(&mut s)?;
-    app.db.upsert_subject(&auth.user_id, &s)?;
-    app.hub.notify_data(&auth.user_id, "subjects");
+    app.db.upsert_subject(&auth.user_id, &s).await?;
+    app.hub.notify_data(&auth.user_id, "subjects").await;
     Ok(Json(s))
 }
 
 async fn delete_subject(State(app): State<AppState>, auth: AuthUser, Path(id): Path<String>) -> AppResult<StatusCode> {
-    app.db.delete_subject(&auth.user_id, &id)?;
-    if app.hub.snapshot(&auth.user_id)?.state.subject_id.as_deref() == Some(id.as_str()) {
-        let task_id = app.hub.snapshot(&auth.user_id)?.state.task_id;
+    app.db.delete_subject(&auth.user_id, &id).await?;
+    if app.hub.snapshot(&auth.user_id).await?.state.subject_id.as_deref() == Some(id.as_str()) {
+        let task_id = app.hub.snapshot(&auth.user_id).await?.state.task_id;
         app.hub.command(&auth.user_id, Command::SetFocus { subject_id: None, task_id }, None).await?;
     }
-    app.hub.notify_data(&auth.user_id, "subjects");
+    app.hub.notify_data(&auth.user_id, "subjects").await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -394,10 +399,10 @@ struct TaskQuery {
 
 async fn list_tasks(State(app): State<AppState>, auth: AuthUser, Query(q): Query<TaskQuery>) -> AppResult<Json<Vec<Task>>> {
     let since = now_ms() - q.done_days.unwrap_or(7).clamp(0, 3650) * 24 * 60 * MINUTE;
-    Ok(Json(app.db.list_tasks(&auth.user_id, since)?))
+    Ok(Json(app.db.list_tasks(&auth.user_id, since).await?))
 }
 
-fn check_task(app: &AppState, user_id: &str, t: &mut Task) -> AppResult<()> {
+async fn check_task(app: &AppState, user_id: &str, t: &mut Task) -> AppResult<()> {
     t.title = clean_text(&t.title, 200, "title")?;
     t.notes = truncate(t.notes.trim(), 4000).to_string();
     t.estimate = t.estimate.clamp(0, 50);
@@ -407,7 +412,7 @@ fn check_task(app: &AppState, user_id: &str, t: &mut Task) -> AppResult<()> {
         t.due = None;
     }
     if let Some(sid) = t.subject_id.as_deref().filter(|s| !s.is_empty()) {
-        app.db.get_subject(user_id, sid).map_err(|_| AppError::bad("unknown subject"))?;
+        app.db.get_subject(user_id, sid).await.map_err(|_| AppError::bad("unknown subject"))?;
     } else {
         t.subject_id = None;
     }
@@ -419,12 +424,12 @@ async fn create_task(State(app): State<AppState>, auth: AuthUser, Json(mut t): J
     t.created_at = now_ms();
     t.done_at = if t.done { Some(t.created_at) } else { None };
     if t.position == 0.0 {
-        t.position = app.db.max_task_position(&auth.user_id)? + 1.0;
+        t.position = app.db.max_task_position(&auth.user_id).await? + 1.0;
     }
-    check_task(&app, &auth.user_id, &mut t)?;
-    app.db.upsert_task(&auth.user_id, &t)?;
-    app.hub.notify_data(&auth.user_id, "tasks");
-    Ok(Json(app.db.get_task(&auth.user_id, &t.id)?))
+    check_task(&app, &auth.user_id, &mut t).await?;
+    app.db.upsert_task(&auth.user_id, &t).await?;
+    app.hub.notify_data(&auth.user_id, "tasks").await;
+    Ok(Json(app.db.get_task(&auth.user_id, &t.id).await?))
 }
 
 async fn update_task(
@@ -433,33 +438,33 @@ async fn update_task(
     Path(id): Path<String>,
     Json(patch): Json<Value>,
 ) -> AppResult<Json<Task>> {
-    let current = app.db.get_task(&auth.user_id, &id)?;
+    let current = app.db.get_task(&auth.user_id, &id).await?;
     let mut t = apply_patch(&current, patch)?;
     if t.done && !current.done {
         t.done_at = Some(now_ms());
     } else if !t.done {
         t.done_at = None;
     }
-    check_task(&app, &auth.user_id, &mut t)?;
-    app.db.upsert_task(&auth.user_id, &t)?;
+    check_task(&app, &auth.user_id, &mut t).await?;
+    app.db.upsert_task(&auth.user_id, &t).await?;
     // Finishing the task you're focusing on clears it from the timer.
     if t.done {
-        let snap = app.hub.snapshot(&auth.user_id)?;
+        let snap = app.hub.snapshot(&auth.user_id).await?;
         if snap.state.task_id.as_deref() == Some(id.as_str()) {
             app.hub.command(&auth.user_id, Command::SetFocus { subject_id: snap.state.subject_id, task_id: None }, None).await?;
         }
     }
-    app.hub.notify_data(&auth.user_id, "tasks");
-    Ok(Json(app.db.get_task(&auth.user_id, &id)?))
+    app.hub.notify_data(&auth.user_id, "tasks").await;
+    Ok(Json(app.db.get_task(&auth.user_id, &id).await?))
 }
 
 async fn delete_task(State(app): State<AppState>, auth: AuthUser, Path(id): Path<String>) -> AppResult<StatusCode> {
-    app.db.delete_task(&auth.user_id, &id)?;
-    let snap = app.hub.snapshot(&auth.user_id)?;
+    app.db.delete_task(&auth.user_id, &id).await?;
+    let snap = app.hub.snapshot(&auth.user_id).await?;
     if snap.state.task_id.as_deref() == Some(id.as_str()) {
         app.hub.command(&auth.user_id, Command::SetFocus { subject_id: snap.state.subject_id, task_id: None }, None).await?;
     }
-    app.hub.notify_data(&auth.user_id, "tasks");
+    app.hub.notify_data(&auth.user_id, "tasks").await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -468,10 +473,10 @@ async fn delete_task(State(app): State<AppState>, auth: AuthUser, Path(id): Path
 // ---------------------------------------------------------------------------
 
 async fn list_exams(State(app): State<AppState>, auth: AuthUser) -> AppResult<Json<Vec<Exam>>> {
-    Ok(Json(app.db.list_exams(&auth.user_id)?))
+    Ok(Json(app.db.list_exams(&auth.user_id).await?))
 }
 
-fn check_exam(app: &AppState, user_id: &str, e: &mut Exam) -> AppResult<()> {
+async fn check_exam(app: &AppState, user_id: &str, e: &mut Exam) -> AppResult<()> {
     e.title = clean_text(&e.title, 120, "title")?;
     valid_date(&e.date)?;
     if !e.target_hours.is_finite() {
@@ -479,7 +484,7 @@ fn check_exam(app: &AppState, user_id: &str, e: &mut Exam) -> AppResult<()> {
     }
     e.target_hours = e.target_hours.clamp(0.0, 2000.0);
     if let Some(sid) = e.subject_id.as_deref().filter(|s| !s.is_empty()) {
-        app.db.get_subject(user_id, sid).map_err(|_| AppError::bad("unknown subject"))?;
+        app.db.get_subject(user_id, sid).await.map_err(|_| AppError::bad("unknown subject"))?;
     } else {
         e.subject_id = None;
     }
@@ -489,10 +494,10 @@ fn check_exam(app: &AppState, user_id: &str, e: &mut Exam) -> AppResult<()> {
 async fn create_exam(State(app): State<AppState>, auth: AuthUser, Json(mut e): Json<Exam>) -> AppResult<Json<Exam>> {
     e.id = new_id();
     e.created_at = now_ms();
-    check_exam(&app, &auth.user_id, &mut e)?;
-    app.db.upsert_exam(&auth.user_id, &e)?;
-    app.hub.notify_data(&auth.user_id, "exams");
-    Ok(Json(app.db.get_exam(&auth.user_id, &e.id)?))
+    check_exam(&app, &auth.user_id, &mut e).await?;
+    app.db.upsert_exam(&auth.user_id, &e).await?;
+    app.hub.notify_data(&auth.user_id, "exams").await;
+    Ok(Json(app.db.get_exam(&auth.user_id, &e.id).await?))
 }
 
 async fn update_exam(
@@ -501,17 +506,17 @@ async fn update_exam(
     Path(id): Path<String>,
     Json(patch): Json<Value>,
 ) -> AppResult<Json<Exam>> {
-    let current = app.db.get_exam(&auth.user_id, &id)?;
+    let current = app.db.get_exam(&auth.user_id, &id).await?;
     let mut e = apply_patch(&current, patch)?;
-    check_exam(&app, &auth.user_id, &mut e)?;
-    app.db.upsert_exam(&auth.user_id, &e)?;
-    app.hub.notify_data(&auth.user_id, "exams");
-    Ok(Json(app.db.get_exam(&auth.user_id, &id)?))
+    check_exam(&app, &auth.user_id, &mut e).await?;
+    app.db.upsert_exam(&auth.user_id, &e).await?;
+    app.hub.notify_data(&auth.user_id, "exams").await;
+    Ok(Json(app.db.get_exam(&auth.user_id, &id).await?))
 }
 
 async fn delete_exam(State(app): State<AppState>, auth: AuthUser, Path(id): Path<String>) -> AppResult<StatusCode> {
-    app.db.delete_exam(&auth.user_id, &id)?;
-    app.hub.notify_data(&auth.user_id, "exams");
+    app.db.delete_exam(&auth.user_id, &id).await?;
+    app.hub.notify_data(&auth.user_id, "exams").await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -520,7 +525,7 @@ async fn delete_exam(State(app): State<AppState>, auth: AuthUser, Path(id): Path
 // ---------------------------------------------------------------------------
 
 async fn list_distractions(State(app): State<AppState>, auth: AuthUser) -> AppResult<Json<Vec<Distraction>>> {
-    Ok(Json(app.db.list_distractions(&auth.user_id)?))
+    Ok(Json(app.db.list_distractions(&auth.user_id).await?))
 }
 
 async fn create_distraction(
@@ -531,10 +536,10 @@ async fn create_distraction(
     d.id = new_id();
     d.created_at = now_ms();
     d.text = clean_text(&d.text, 500, "text")?;
-    let snap = app.hub.snapshot(&auth.user_id)?;
+    let snap = app.hub.snapshot(&auth.user_id).await?;
     d.block_id = snap.state.is_active().then(|| snap.state.block_id.clone());
-    app.db.upsert_distraction(&auth.user_id, &d)?;
-    app.hub.notify_data(&auth.user_id, "distractions");
+    app.db.upsert_distraction(&auth.user_id, &d).await?;
+    app.hub.notify_data(&auth.user_id, "distractions").await;
     Ok(Json(d))
 }
 
@@ -544,17 +549,17 @@ async fn update_distraction(
     Path(id): Path<String>,
     Json(patch): Json<Value>,
 ) -> AppResult<Json<Distraction>> {
-    let current = app.db.get_distraction(&auth.user_id, &id)?;
+    let current = app.db.get_distraction(&auth.user_id, &id).await?;
     let mut d = apply_patch(&current, patch)?;
     d.text = clean_text(&d.text, 500, "text")?;
-    app.db.upsert_distraction(&auth.user_id, &d)?;
-    app.hub.notify_data(&auth.user_id, "distractions");
+    app.db.upsert_distraction(&auth.user_id, &d).await?;
+    app.hub.notify_data(&auth.user_id, "distractions").await;
     Ok(Json(d))
 }
 
 async fn delete_distraction(State(app): State<AppState>, auth: AuthUser, Path(id): Path<String>) -> AppResult<StatusCode> {
-    app.db.delete_distraction(&auth.user_id, &id)?;
-    app.hub.notify_data(&auth.user_id, "distractions");
+    app.db.delete_distraction(&auth.user_id, &id).await?;
+    app.hub.notify_data(&auth.user_id, "distractions").await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -586,10 +591,10 @@ fn parse_range(settings: &Settings, q: &RangeQuery, default_days: i64) -> AppRes
 }
 
 async fn list_blocks(State(app): State<AppState>, auth: AuthUser, Query(q): Query<RangeQuery>) -> AppResult<Json<Value>> {
-    let settings = app.hub.settings(&auth.user_id)?;
+    let settings = app.hub.settings(&auth.user_id).await?;
     let (from, to) = parse_range(&settings, &q, 1)?;
     let (start, end) = stats::range_bounds(from, to, settings.tz());
-    Ok(Json(json!({ "blocks": app.db.blocks_between(&auth.user_id, start, end)? })))
+    Ok(Json(json!({ "blocks": app.db.blocks_between(&auth.user_id, start, end).await? })))
 }
 
 #[derive(Deserialize)]
@@ -614,14 +619,14 @@ async fn update_block(
     Json(p): Json<BlockPatch>,
 ) -> AppResult<StatusCode> {
     let note = p.note.map(|n| truncate(n.trim(), 2000).to_string());
-    app.db.update_block_meta(&auth.user_id, &id, note, p.rating, p.subject_id, p.task_id)?;
-    app.hub.notify_data(&auth.user_id, "blocks");
+    app.db.update_block_meta(&auth.user_id, &id, note, p.rating, p.subject_id, p.task_id).await?;
+    app.hub.notify_data(&auth.user_id, "blocks").await;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn delete_block(State(app): State<AppState>, auth: AuthUser, Path(id): Path<String>) -> AppResult<StatusCode> {
-    app.db.delete_block(&auth.user_id, &id)?;
-    app.hub.notify_data(&auth.user_id, "blocks");
+    app.db.delete_block(&auth.user_id, &id).await?;
+    app.hub.notify_data(&auth.user_id, "blocks").await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -637,7 +642,7 @@ struct StatsResponse {
 }
 
 async fn get_stats(State(app): State<AppState>, auth: AuthUser, Query(q): Query<RangeQuery>) -> AppResult<Json<StatsResponse>> {
-    let settings = app.hub.settings(&auth.user_id)?;
+    let settings = app.hub.settings(&auth.user_id).await?;
     let tz = settings.tz();
     let (from, to) = parse_range(&settings, &q, 7)?;
     let today = stats::local_date(now_ms(), tz);
@@ -645,7 +650,7 @@ async fn get_stats(State(app): State<AppState>, auth: AuthUser, Query(q): Query<
     let fetch_from = from.min(year_ago);
     let fetch_to = to.max(today);
     let (start, end) = stats::range_bounds(fetch_from, fetch_to, tz);
-    let records: Vec<_> = app.db.blocks_between(&auth.user_id, start, end)?.into_iter().map(|r| r.record).collect();
+    let records: Vec<_> = app.db.blocks_between(&auth.user_id, start, end).await?.into_iter().map(|r| r.record).collect();
     let report = stats::build_report(&records, tz, from, to);
     let daily = stats::daily_focus(&records, tz);
     let goal_ms = settings.daily_goal_mins as i64 * MINUTE;
@@ -656,11 +661,11 @@ async fn get_stats(State(app): State<AppState>, auth: AuthUser, Query(q): Query<
 
 /// Small payload for panel indicators: today's focus, goal, streak.
 async fn stats_summary(State(app): State<AppState>, auth: AuthUser) -> AppResult<Json<Value>> {
-    let settings = app.hub.settings(&auth.user_id)?;
+    let settings = app.hub.settings(&auth.user_id).await?;
     let tz = settings.tz();
     let today = stats::local_date(now_ms(), tz);
     let (start, end) = stats::range_bounds(today - chrono::Duration::days(400), today, tz);
-    let records: Vec<_> = app.db.blocks_between(&auth.user_id, start, end)?.into_iter().map(|r| r.record).collect();
+    let records: Vec<_> = app.db.blocks_between(&auth.user_id, start, end).await?.into_iter().map(|r| r.record).collect();
     let daily = stats::daily_focus(&records, tz);
     let goal_ms = settings.daily_goal_mins as i64 * MINUTE;
     let report = stats::build_report(&records, tz, today, today);
@@ -674,13 +679,13 @@ async fn stats_summary(State(app): State<AppState>, auth: AuthUser) -> AppResult
 }
 
 async fn export_csv(State(app): State<AppState>, auth: AuthUser) -> AppResult<Response> {
-    let settings = app.hub.settings(&auth.user_id)?;
+    let settings = app.hub.settings(&auth.user_id).await?;
     let tz = settings.tz();
     let subjects: std::collections::HashMap<String, String> =
-        app.db.list_subjects(&auth.user_id)?.into_iter().map(|s| (s.id, s.name)).collect();
+        app.db.list_subjects(&auth.user_id).await?.into_iter().map(|s| (s.id, s.name)).collect();
     let tasks: std::collections::HashMap<String, String> =
-        app.db.list_tasks(&auth.user_id, 0)?.into_iter().map(|t| (t.id, t.title)).collect();
-    let rows = app.db.blocks_between(&auth.user_id, 0, i64::MAX)?;
+        app.db.list_tasks(&auth.user_id, 0).await?.into_iter().map(|t| (t.id, t.title)).collect();
+    let rows = app.db.blocks_between(&auth.user_id, 0, i64::MAX).await?;
     let esc = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
     let mut out = String::from(
         "started,ended,phase,focus_minutes,paused_minutes,intended_minutes,completed,interruptions,subject,task,rating,note,end_reason\n",
@@ -719,16 +724,16 @@ async fn export_csv(State(app): State<AppState>, auth: AuthUser) -> AppResult<Re
 }
 
 async fn export_json(State(app): State<AppState>, auth: AuthUser) -> AppResult<Response> {
-    let (user, _) = app.db.user_by_id(&auth.user_id)?;
+    let (user, _) = app.db.user_by_id(&auth.user_id).await?;
     let body = json!({
         "exported_at": now_ms(),
         "user": user,
-        "settings": app.hub.settings(&auth.user_id)?,
-        "subjects": app.db.list_subjects(&auth.user_id)?,
-        "tasks": app.db.list_tasks(&auth.user_id, 0)?,
-        "exams": app.db.list_exams(&auth.user_id)?,
-        "distractions": app.db.list_distractions(&auth.user_id)?,
-        "blocks": app.db.blocks_between(&auth.user_id, 0, i64::MAX)?,
+        "settings": app.hub.settings(&auth.user_id).await?,
+        "subjects": app.db.list_subjects(&auth.user_id).await?,
+        "tasks": app.db.list_tasks(&auth.user_id, 0).await?,
+        "exams": app.db.list_exams(&auth.user_id).await?,
+        "distractions": app.db.list_distractions(&auth.user_id).await?,
+        "blocks": app.db.blocks_between(&auth.user_id, 0, i64::MAX).await?,
     });
     Ok((
         [
@@ -757,7 +762,7 @@ async fn push_subscribe(State(app): State<AppState>, auth: AuthUser, Json(p): Js
     if !endpoint.starts_with("https://") {
         return Err(AppError::bad("push endpoint must be https"));
     }
-    app.db.save_push(&auth.user_id, &auth.token_id, endpoint, &json, now_ms())?;
+    app.db.save_push(&auth.user_id, &auth.token_id, endpoint, &json, now_ms()).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -767,7 +772,7 @@ struct PushUnsubscribe {
 }
 
 async fn push_unsubscribe(State(app): State<AppState>, auth: AuthUser, Json(p): Json<PushUnsubscribe>) -> AppResult<StatusCode> {
-    app.db.delete_push_for_user(&auth.user_id, &p.endpoint)?;
+    app.db.delete_push_for_user(&auth.user_id, &p.endpoint).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -784,12 +789,12 @@ async fn push_test(State(app): State<AppState>, auth: AuthUser) -> AppResult<Sta
 }
 
 async fn list_webhooks(State(app): State<AppState>, auth: AuthUser) -> AppResult<Json<Vec<Webhook>>> {
-    Ok(Json(app.db.list_webhooks(&auth.user_id)?))
+    Ok(Json(app.db.list_webhooks(&auth.user_id).await?))
 }
 
 async fn create_webhook(State(app): State<AppState>, auth: AuthUser, Json(mut w): Json<Webhook>) -> AppResult<Json<Webhook>> {
     webhook::validate_url(&w.url, app.hub.allow_private_webhooks()).map_err(AppError::BadRequest)?;
-    if app.db.list_webhooks(&auth.user_id)?.len() >= 20 {
+    if app.db.list_webhooks(&auth.user_id).await?.len() >= 20 {
         return Err(AppError::bad("too many webhooks"));
     }
     w.id = new_id();
@@ -801,18 +806,18 @@ async fn create_webhook(State(app): State<AppState>, auth: AuthUser, Json(mut w)
     if w.secret.is_empty() {
         w.secret = auth::new_token().replacen("kai_", "whsec_", 1);
     }
-    app.db.insert_webhook(&auth.user_id, &w)?;
+    app.db.insert_webhook(&auth.user_id, &w).await?;
     Ok(Json(w))
 }
 
 async fn delete_webhook(State(app): State<AppState>, auth: AuthUser, Path(id): Path<String>) -> AppResult<StatusCode> {
-    app.db.delete_webhook(&auth.user_id, &id)?;
+    app.db.delete_webhook(&auth.user_id, &id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn test_webhook(State(app): State<AppState>, auth: AuthUser, Path(id): Path<String>) -> AppResult<Json<Value>> {
-    let hook = app.db.list_webhooks(&auth.user_id)?.into_iter().find(|h| h.id == id).ok_or(AppError::NotFound)?;
-    let payload = json!({ "event": "test", "at": now_ms(), "data": {}, "snapshot": app.hub.snapshot(&auth.user_id)? });
+    let hook = app.db.list_webhooks(&auth.user_id).await?.into_iter().find(|h| h.id == id).ok_or(AppError::NotFound)?;
+    let payload = json!({ "event": "test", "at": now_ms(), "data": {}, "snapshot": app.hub.snapshot(&auth.user_id).await? });
     match webhook::deliver(&app.http, &hook, &payload).await {
         Ok(status) => Ok(Json(json!({ "status": status }))),
         Err(e) => Ok(Json(json!({ "error": e.to_string() }))),
@@ -820,25 +825,69 @@ async fn test_webhook(State(app): State<AppState>, auth: AuthUser, Path(id): Pat
 }
 
 // ---------------------------------------------------------------------------
+// Polling sync (serverless) and wake-ups
+// ---------------------------------------------------------------------------
+
+/// Timer, settings and a change counter for lists, in one small response.
+async fn sync(State(app): State<AppState>, auth: AuthUser) -> AppResult<Json<Value>> {
+    let synced = app.hub.sync(&auth.user_id).await?;
+    Ok(Json(json!({
+        "snapshot": synced.snapshot,
+        "settings": synced.settings,
+        "data_version": synced.data_version,
+        "server_time": now_ms(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct CronQuery {
+    key: Option<String>,
+}
+
+fn cron_authorized(app: &AppState, headers: &axum::http::HeaderMap, key: Option<&str>) -> bool {
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    let expected = app.cron_secret.as_str();
+    [bearer, key].into_iter().flatten().any(|k| !expected.is_empty() && webhook::constant_time_eq(k, expected))
+}
+
+/// Advance every timer whose deadline passed. For Vercel Cron, cron-job.org…
+/// (`Authorization: Bearer $CRON_SECRET` or `?key=`).
+async fn cron_tick(State(app): State<AppState>, headers: axum::http::HeaderMap, Query(q): Query<CronQuery>) -> AppResult<Json<Value>> {
+    if !cron_authorized(&app, &headers, q.key.as_deref()) {
+        return Err(AppError::Unauthorized("bad cron key".into()));
+    }
+    Ok(Json(json!({ "ticked": app.hub.tick_due().await? })))
+}
+
+/// Delayed callback from QStash at one user's deadline.
+async fn wake_user(State(app): State<AppState>, headers: axum::http::HeaderMap, Path((user, key)): Path<(String, String)>) -> AppResult<StatusCode> {
+    if !cron_authorized(&app, &headers, Some(&key)) {
+        return Err(AppError::Unauthorized("bad cron key".into()));
+    }
+    app.hub.snapshot(&user).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------
 // WebSocket: live state for every device
 // ---------------------------------------------------------------------------
 
 async fn ws(State(app): State<AppState>, auth: AuthUser, upgrade: WebSocketUpgrade) -> AppResult<Response> {
-    let rx = app.hub.subscribe(&auth.user_id)?;
+    let rx = app.hub.subscribe(&auth.user_id).await?;
     Ok(upgrade.on_upgrade(move |socket| client_loop(socket, app, auth, rx)))
+}
+
+async fn hello(app: &AppState, user_id: &str) -> Option<String> {
+    let synced = app.hub.sync(user_id).await.ok()?;
+    Some(json!({ "type": "hello", "snapshot": synced.snapshot, "settings": synced.settings, "server_time": now_ms(), "events": [] }).to_string())
 }
 
 async fn client_loop(socket: WebSocket, app: AppState, auth: AuthUser, mut rx: tokio::sync::broadcast::Receiver<std::sync::Arc<str>>) {
     let (mut sink, mut stream) = socket.split();
-    let hello = |app: &AppState| -> Option<String> {
-        let snapshot = app.hub.snapshot(&auth.user_id).ok()?;
-        let settings = app.hub.settings(&auth.user_id).ok()?;
-        Some(
-            json!({ "type": "hello", "snapshot": snapshot, "settings": settings, "server_time": now_ms(), "events": [] })
-                .to_string(),
-        )
-    };
-    let Some(first) = hello(&app) else { return };
+    let Some(first) = hello(&app, &auth.user_id).await else { return };
     if sink.send(Message::Text(first.into())).await.is_err() {
         return;
     }
@@ -851,7 +900,7 @@ async fn client_loop(socket: WebSocket, app: AppState, auth: AuthUser, mut rx: t
                     if sink.send(Message::Text(text.as_ref().into())).await.is_err() { break; }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    let Some(msg) = hello(&app) else { break };
+                    let Some(msg) = hello(&app, &auth.user_id).await else { break };
                     if sink.send(Message::Text(msg.into())).await.is_err() { break; }
                 }
                 Err(_) => break,

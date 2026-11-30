@@ -116,7 +116,7 @@ where
         });
         let token = header.or(query).ok_or_else(|| AppError::Unauthorized("missing token".into()))?;
         let now = crate::now_ms();
-        match app.db.token_lookup(&hash_token(&token), now)? {
+        match app.db.token_lookup(&hash_token(&token), now).await? {
             Some((user_id, token_id)) => Ok(AuthUser { user_id, token_id }),
             None => Err(AppError::Unauthorized("invalid or revoked token".into())),
         }

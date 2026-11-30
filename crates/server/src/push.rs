@@ -45,24 +45,29 @@ impl NotificationAction {
 
 impl Push {
     /// Load the VAPID key from the database, generating it on first run.
-    pub fn init(db: &Db, subject: String, http: reqwest::Client) -> anyhow::Result<Push> {
-        let key = match db.meta_get("vapid_private_key").map_err(|e| anyhow::anyhow!("{e:?}"))? {
-            Some(b64) => ES256KeyPair::from_bytes(&URL_SAFE_NO_PAD.decode(b64)?)
-                .map_err(|e| anyhow::anyhow!("invalid stored VAPID key: {e}"))?,
-            None => {
-                let key = ES256KeyPair::generate();
-                db.meta_set("vapid_private_key", &URL_SAFE_NO_PAD.encode(key.to_bytes()))
-                    .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-                key
-            }
+    pub async fn init(db: &Db, subject: String, http: reqwest::Client) -> anyhow::Result<Push> {
+        let b64 = match db.meta_get("vapid_private_key").await.map_err(|e| anyhow::anyhow!("{e:?}"))? {
+            Some(b64) => b64,
+            // Concurrent cold starts: the first stored key wins.
+            None => db
+                .meta_init("vapid_private_key", &URL_SAFE_NO_PAD.encode(ES256KeyPair::generate().to_bytes()))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e:?}"))?,
         };
+        let key = ES256KeyPair::from_bytes(&URL_SAFE_NO_PAD.decode(&b64)?).map_err(|e| anyhow::anyhow!("invalid stored VAPID key: {e}"))?;
         let public_key = URL_SAFE_NO_PAD.encode(key.public_key().public_key().to_bytes_uncompressed());
         Ok(Push { key, public_key, subject, http })
     }
 
+    /// A stable secret derived from the private key (used to sign wake-up URLs).
+    pub fn derived_secret(&self) -> String {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest([b"kairos-tick:".as_slice(), &self.key.to_bytes()].concat()))[..32].to_string()
+    }
+
     /// Send to every subscription of a user. Dead subscriptions are removed.
     pub async fn send_to_user(&self, db: &Db, user_id: &str, n: &Notification) {
-        let subs = match db.push_subscriptions(user_id) {
+        let subs = match db.push_subscriptions(user_id).await {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!("loading push subscriptions: {e:?}");
@@ -77,7 +82,7 @@ impl Push {
             match self.send_one(&json, &payload, n.require_interaction).await {
                 Ok(status) if status == 404 || status == 410 => {
                     tracing::info!("push subscription gone ({status}), removing");
-                    let _ = db.delete_push(&endpoint);
+                    let _ = db.delete_push(&endpoint).await;
                 }
                 Ok(status) if !(200..300).contains(&status) => {
                     tracing::warn!("push service answered {status}");

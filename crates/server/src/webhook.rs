@@ -47,6 +47,10 @@ pub fn validate_url(url: &str, allow_private: bool) -> Result<(), String> {
     Ok(())
 }
 
+pub fn constant_time_eq(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
 pub async fn deliver(http: &reqwest::Client, hook: &Webhook, payload: &Value) -> anyhow::Result<u16> {
     let body = serde_json::to_vec(payload)?;
     let resp = http

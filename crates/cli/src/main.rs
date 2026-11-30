@@ -252,8 +252,75 @@ fn ws_url(cfg: &Config) -> String {
     format!("{base}/api/ws?token={}", cfg.token)
 }
 
+/// Turn two consecutive snapshots into the events a WebSocket would deliver.
+fn derive_events(prev: &Value, next: &Value) -> Vec<Value> {
+    let (p, n) = (&prev["state"], &next["state"]);
+    let mut events = Vec::new();
+    let i = |v: &Value| v.as_i64().unwrap_or(0);
+    let ended = p["status"] == "running"
+        && !p["started_at"].is_null()
+        && p["open_ended"] != true
+        && i(&p["started_at"]) + i(&p["paused_ms"]) + i(&p["duration_ms"]) <= i(&next["server_time"]) + 1500;
+    if p["block_id"] != n["block_id"] {
+        if ended {
+            events.push(json!({ "type": "finished", "phase": p["phase"], "next": n["phase"] }));
+        }
+        match n["status"].as_str() {
+            Some("running") => events.push(json!({ "type": "started", "phase": n["phase"], "auto": n["auto_started"] })),
+            Some("waiting") => events.push(json!({ "type": "waiting", "next": n["phase"] })),
+            _ => {}
+        }
+    } else if p["status"] != n["status"] {
+        match (p["status"].as_str(), n["status"].as_str()) {
+            (_, Some("paused")) => events.push(json!({ "type": "paused", "phase": n["phase"] })),
+            (Some("paused"), Some("running")) => events.push(json!({ "type": "resumed", "phase": n["phase"] })),
+            (_, Some("running")) => events.push(json!({ "type": "started", "phase": n["phase"], "auto": n["auto_started"] })),
+            (_, Some("stopped")) => events.push(json!({ "type": "stopped", "phase": p["phase"] })),
+            _ => {}
+        }
+    }
+    events
+}
+
+/// Serverless servers (Vercel) can't hold WebSockets: poll /api/sync instead,
+/// faster while a block runs and exactly when it ends.
+fn poll_forever(cfg: &Config, mut on_message: impl FnMut(&Value)) -> ! {
+    let api = Api::new(Config { server: cfg.server.clone(), token: cfg.token.clone() });
+    let mut prev: Option<Value> = None;
+    loop {
+        let mut wait = Duration::from_secs(10);
+        match api.call("GET", "/api/sync", None) {
+            Ok(r) => {
+                let snap = r["snapshot"].clone();
+                let events = prev.as_ref().map(|p| derive_events(p, &snap)).unwrap_or_default();
+                let kind = if prev.is_none() { "hello" } else { "state" };
+                on_message(&json!({ "type": kind, "snapshot": snap, "events": events, "server_time": r["server_time"] }));
+                let s = &snap["state"];
+                wait = Duration::from_secs(if s["status"] == "stopped" { 6 } else { 2 });
+                if s["status"] == "running" {
+                    let until = snap["end_at"].as_i64().unwrap_or(i64::MAX) - snap["server_time"].as_i64().unwrap_or(0) + 300;
+                    if until > 0 && (until as u128) < wait.as_millis() {
+                        wait = Duration::from_millis(until as u64);
+                    }
+                }
+                prev = Some(snap);
+            }
+            Err(e) => eprintln!("kairos: {e}, retrying…"),
+        }
+        std::thread::sleep(wait);
+    }
+}
+
 /// Follow the live connection forever, reconnecting with backoff.
 fn follow(cfg: &Config, mut on_message: impl FnMut(&Value)) -> ! {
+    let realtime = ureq::get(&format!("{}/api/config", cfg.server.trim_end_matches('/')))
+        .call()
+        .ok()
+        .and_then(|r| r.into_json::<Value>().ok())
+        .and_then(|v| v["realtime"].as_str().map(String::from));
+    if realtime.as_deref() == Some("poll") {
+        poll_forever(cfg, on_message);
+    }
     let mut delay = 1u64;
     loop {
         match tungstenite::connect(ws_url(cfg)) {
@@ -373,8 +440,11 @@ fn run(cli: Cli) -> Result<(), String> {
                     None => "Kairos offline".into(),
                 };
                 if line != last {
-                    println!("{line}");
-                    let _ = std::io::stdout().flush();
+                    // Exit quietly when the reader (a status bar, `head`) goes away.
+                    let mut out = std::io::stdout();
+                    if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
+                        std::process::exit(0);
+                    }
                     last = line;
                 }
                 let ms = 1000 - (start.elapsed().as_millis() % 1000) as u64;
@@ -433,8 +503,11 @@ fn run(cli: Cli) -> Result<(), String> {
             follow(&cfg, |msg| {
                 if msg["type"] == "state" {
                     for ev in msg["events"].as_array().into_iter().flatten() {
-                        println!("{}", json!({ "event": event_name(ev), "data": ev, "snapshot": msg["snapshot"] }));
-                        let _ = std::io::stdout().flush();
+                        let mut out = std::io::stdout();
+                        let line = json!({ "event": event_name(ev), "data": ev, "snapshot": msg["snapshot"] });
+                        if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
+                            std::process::exit(0);
+                        }
                     }
                 }
             });

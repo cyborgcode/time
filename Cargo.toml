@@ -1,3 +1,25 @@
+# Root package = the Vercel function (api/main.rs). The self-hosted server,
+# the engine and the CLI live in crates/.
+[package]
+name = "kairos-vercel"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "main"
+path = "api/main.rs"
+
+[dependencies]
+kairos-server = { path = "crates/server", default-features = false }
+vercel_runtime = { version = "2", features = ["axum"] }
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tower = "0.5"
+serde_json = "1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
 [workspace]
 resolver = "2"
 members = ["crates/core", "crates/server", "crates/cli"]

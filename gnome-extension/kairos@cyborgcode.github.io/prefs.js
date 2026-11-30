@@ -29,7 +29,7 @@ export default class KairosPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         this._window = window;
         this._settings = this.getSettings();
-        this._client = new KairosClient({userAgent: 'kairos-gnome-prefs'});
+        this._client = new KairosClient({userAgent: 'kairos-gnome-prefs', live: false});
         this._client.configure(this._settings.get_string('server-url'), this._settings.get_string('token'));
         this._client.disconnect(); // REST only in the preferences window
         this._server = null;

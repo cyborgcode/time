@@ -1,7 +1,16 @@
-//! The hub owns every user's live timer. Commands from any device and the
-//! passage of time (the scheduler) go through here; the resulting state is
-//! persisted, broadcast to every connected device and turned into push
-//! notifications and webhooks.
+//! The hub owns every user's timer. Commands from any device and the passage
+//! of time go through here; the resulting state is persisted, delivered to
+//! devices and turned into push notifications and webhooks.
+//!
+//! Two modes:
+//! * **Persistent** (self-hosted): timers live in memory, devices get live
+//!   updates over WebSockets and an in-process scheduler sleeps until the next
+//!   deadline.
+//! * **Serverless** (Vercel): no process outlives a request. Every request
+//!   loads the state, advances it to "now", saves it with a compare-and-swap
+//!   and returns it; devices poll. A delayed HTTP callback (Upstash QStash)
+//!   wakes the server at the next deadline so phones still get notified when
+//!   every device is closed.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -13,9 +22,15 @@ use serde_json::json;
 use tokio::sync::{broadcast, Notify};
 
 use crate::db::Db;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::push::{Notification, NotificationAction, Push};
 use crate::{now_ms, webhook};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Persistent,
+    Serverless,
+}
 
 struct Cell {
     state: TimerState,
@@ -36,12 +51,34 @@ pub struct Snapshot {
     pub needs_long_break: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Origin {
-    /// A device sent a command; that device's user is looking at a screen.
-    User,
-    /// The clock moved the timer; nobody may be looking: notify.
-    Clock,
+/// Delayed wake-ups through Upstash QStash (serverless mode).
+pub struct Waker {
+    pub qstash_url: String,
+    pub token: String,
+    /// Public base URL of this deployment, e.g. https://kairos.vercel.app
+    pub callback_base: String,
+    pub secret: String,
+}
+
+impl Waker {
+    async fn schedule(&self, http: &reqwest::Client, user_id: &str, at_ms: i64) -> anyhow::Result<()> {
+        let dest = format!("{}/api/cron/tick/{}/{}", self.callback_base.trim_end_matches('/'), user_id, self.secret);
+        let url = format!("{}/v2/publish/{}", self.qstash_url.trim_end_matches('/'), dest);
+        let resp = http
+            .post(url)
+            .bearer_auth(&self.token)
+            .header("Upstash-Not-Before", ((at_ms + 999) / 1000).to_string())
+            .header("Upstash-Retries", "2")
+            .header("Content-Type", "application/json")
+            .body("{}")
+            .timeout(std::time::Duration::from_secs(8))
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            anyhow::bail!("QStash answered {}: {}", resp.status(), resp.text().await.unwrap_or_default());
+        }
+        Ok(())
+    }
 }
 
 pub struct Hub {
@@ -49,8 +86,22 @@ pub struct Hub {
     push: Arc<Push>,
     http: reqwest::Client,
     allow_private_webhooks: bool,
+    mode: Mode,
+    waker: Option<Waker>,
     users: Mutex<HashMap<String, Cell>>,
     wake: Notify,
+}
+
+enum Op {
+    Tick,
+    Command(Command, Option<i64>),
+    Settings(Settings),
+}
+
+pub struct Synced {
+    pub snapshot: Snapshot,
+    pub settings: Settings,
+    pub data_version: i64,
 }
 
 fn snapshot_of(state: &TimerState, settings: &Settings, now: i64) -> Snapshot {
@@ -65,13 +116,54 @@ fn snapshot_of(state: &TimerState, settings: &Settings, now: i64) -> Snapshot {
     }
 }
 
+/// Advance the state to `now` (clock events), then apply the operation (user events).
+fn run_op(state: &mut TimerState, settings: &Settings, op: &Op, now: i64) -> (Vec<Event>, Vec<Event>) {
+    let clock = state.tick(settings, now);
+    let user = match op {
+        Op::Tick => vec![],
+        Op::Command(cmd, at) => {
+            let when = at.map(|t| t.max(state.changed_at).min(now)).unwrap_or(now);
+            let mut events = state.apply(cmd.clone(), settings, when);
+            if when < now {
+                events.extend(state.tick(settings, now));
+            }
+            events
+        }
+        Op::Settings(s) => {
+            if state.apply_settings(s, now) {
+                vec![Event::Changed]
+            } else {
+                vec![]
+            }
+        }
+    };
+    (clock, user)
+}
+
 impl Hub {
-    pub fn new(db: Db, push: Arc<Push>, http: reqwest::Client, allow_private_webhooks: bool) -> Arc<Hub> {
-        Arc::new(Hub { db, push, http, allow_private_webhooks, users: Mutex::new(HashMap::new()), wake: Notify::new() })
+    pub fn new(db: Db, push: Arc<Push>, http: reqwest::Client, allow_private_webhooks: bool, mode: Mode, waker: Option<Waker>) -> Arc<Hub> {
+        Arc::new(Hub {
+            db,
+            push,
+            http,
+            allow_private_webhooks,
+            mode,
+            waker,
+            users: Mutex::new(HashMap::new()),
+            wake: Notify::new(),
+        })
     }
 
     pub fn allow_private_webhooks(&self) -> bool {
         self.allow_private_webhooks
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    pub fn has_waker(&self) -> bool {
+        self.waker.is_some()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Cell>> {
@@ -79,23 +171,23 @@ impl Hub {
     }
 
     /// Load every user's timer so the scheduler can catch up after a restart.
-    pub fn load_all(&self) -> AppResult<()> {
-        for id in self.db.all_user_ids()? {
-            self.ensure(&id)?;
+    pub async fn load_all(&self) -> AppResult<()> {
+        for id in self.db.all_user_ids().await? {
+            self.ensure(&id).await?;
         }
         Ok(())
     }
 
-    fn ensure(&self, user_id: &str) -> AppResult<()> {
+    async fn ensure(&self, user_id: &str) -> AppResult<()> {
         if self.lock().contains_key(user_id) {
             return Ok(());
         }
-        let settings = self.db.load_settings(user_id)?.sanitized();
-        let state = match self.db.load_state(user_id)? {
+        let settings = self.db.load_settings(user_id).await?.sanitized();
+        let state = match self.db.load_state(user_id).await? {
             Some(s) => s,
             None => {
                 let s = TimerState::new(&settings, now_ms());
-                self.db.save_state(user_id, &s)?;
+                self.db.save_state(user_id, &s, None).await?;
                 s
             }
         };
@@ -105,20 +197,34 @@ impl Hub {
         Ok(())
     }
 
-    pub fn snapshot(&self, user_id: &str) -> AppResult<Snapshot> {
-        self.ensure(user_id)?;
-        let users = self.lock();
-        let cell = users.get(user_id).expect("ensured");
-        Ok(snapshot_of(&cell.state, &cell.settings, now_ms()))
+    // ------------------------------------------------------------------
+    // Public operations
+    // ------------------------------------------------------------------
+
+    pub async fn snapshot(&self, user_id: &str) -> AppResult<Snapshot> {
+        Ok(self.run(user_id, Op::Tick).await?.snapshot)
     }
 
-    pub fn settings(&self, user_id: &str) -> AppResult<Settings> {
-        self.ensure(user_id)?;
-        Ok(self.lock().get(user_id).expect("ensured").settings.clone())
+    /// Everything a polling client needs in one request.
+    pub async fn sync(&self, user_id: &str) -> AppResult<Synced> {
+        self.run(user_id, Op::Tick).await
     }
 
-    pub fn subscribe(&self, user_id: &str) -> AppResult<broadcast::Receiver<Arc<str>>> {
-        self.ensure(user_id)?;
+    pub async fn settings(&self, user_id: &str) -> AppResult<Settings> {
+        match self.mode {
+            Mode::Persistent => {
+                self.ensure(user_id).await?;
+                Ok(self.lock().get(user_id).expect("ensured").settings.clone())
+            }
+            Mode::Serverless => Ok(self.db.load_settings(user_id).await?.sanitized()),
+        }
+    }
+
+    pub async fn subscribe(&self, user_id: &str) -> AppResult<broadcast::Receiver<Arc<str>>> {
+        if self.mode == Mode::Serverless {
+            return Err(AppError::NotFound);
+        }
+        self.ensure(user_id).await?;
         Ok(self.lock().get(user_id).expect("ensured").tx.subscribe())
     }
 
@@ -129,82 +235,162 @@ impl Hub {
     }
 
     /// Tell other devices that a list changed so they refetch it.
-    pub fn notify_data(&self, user_id: &str, kind: &str) {
-        self.broadcast(user_id, json!({ "type": "data", "kind": kind, "server_time": now_ms() }));
+    pub async fn notify_data(&self, user_id: &str, kind: &str) {
+        match self.mode {
+            Mode::Persistent => self.broadcast(user_id, json!({ "type": "data", "kind": kind, "server_time": now_ms() })),
+            Mode::Serverless => {
+                if let Err(e) = self.db.bump_data_version(user_id).await {
+                    tracing::warn!("bumping data version: {e:?}");
+                }
+            }
+        }
     }
 
     /// Apply a command. `at` lets an offline device replay a queued action at
     /// the time it was pressed; it is clamped so history can't be rewritten.
     pub async fn command(&self, user_id: &str, cmd: Command, at: Option<i64>) -> AppResult<Snapshot> {
-        self.ensure(user_id)?;
-        let now = now_ms();
-        let (events, state, settings) = {
-            let mut users = self.lock();
-            let cell = users.get_mut(user_id).expect("ensured");
-            let when = at.map(|t| t.max(cell.state.changed_at).min(now)).unwrap_or(now);
-            let version = cell.state.version;
-            let mut events = cell.state.apply(cmd, &cell.settings, when);
-            if when < now {
-                events.extend(cell.state.tick(&cell.settings, now));
-            }
-            if cell.state.version == version {
-                return Ok(snapshot_of(&cell.state, &cell.settings, now));
-            }
-            (events, cell.state.clone(), cell.settings.clone())
-        };
-        self.after_change(user_id, &state, &settings, events, Origin::User, now).await;
-        Ok(snapshot_of(&state, &settings, now))
+        Ok(self.run(user_id, Op::Command(cmd, at)).await?.snapshot)
     }
 
     pub async fn update_settings(&self, user_id: &str, settings: Settings) -> AppResult<Settings> {
-        self.ensure(user_id)?;
         let settings = settings.sanitized();
-        self.db.save_settings(user_id, &settings)?;
-        let now = now_ms();
-        let changed_state = {
-            let mut users = self.lock();
-            let cell = users.get_mut(user_id).expect("ensured");
-            cell.settings = settings.clone();
-            cell.state.apply_settings(&settings, now).then(|| cell.state.clone())
-        };
-        self.broadcast(user_id, json!({ "type": "settings", "settings": settings, "server_time": now }));
-        if let Some(state) = changed_state {
-            self.after_change(user_id, &state, &settings, vec![Event::Changed], Origin::User, now).await;
+        self.db.save_settings(user_id, &settings).await?;
+        if self.mode == Mode::Persistent {
+            self.ensure(user_id).await?;
+            self.broadcast(user_id, json!({ "type": "settings", "settings": settings, "server_time": now_ms() }));
         }
+        self.run(user_id, Op::Settings(settings.clone())).await?;
         Ok(settings)
     }
 
-    /// Persist, broadcast, notify.
-    async fn after_change(&self, user_id: &str, state: &TimerState, settings: &Settings, events: Vec<Event>, origin: Origin, now: i64) {
-        if let Err(e) = self.db.save_state(user_id, state) {
-            tracing::error!("saving timer state: {e:?}");
+    /// Serverless: advance every timer whose deadline has passed (cron / QStash).
+    pub async fn tick_due(&self) -> AppResult<usize> {
+        let users = self.db.due_users(now_ms()).await?;
+        for u in &users {
+            if let Err(e) = self.run(u, Op::Tick).await {
+                tracing::warn!("tick {u}: {e:?}");
+            }
         }
-        let mut goal_reached = None;
+        Ok(users.len())
+    }
+
+    // ------------------------------------------------------------------
+    // Core
+    // ------------------------------------------------------------------
+
+    async fn run(&self, user_id: &str, op: Op) -> AppResult<Synced> {
+        match self.mode {
+            Mode::Persistent => self.run_persistent(user_id, op).await,
+            Mode::Serverless => self.run_serverless(user_id, op).await,
+        }
+    }
+
+    async fn run_persistent(&self, user_id: &str, op: Op) -> AppResult<Synced> {
+        self.ensure(user_id).await?;
+        let now = now_ms();
+        let (changed, clock, user, state, settings) = {
+            let mut users = self.lock();
+            let cell = users.get_mut(user_id).expect("ensured");
+            if let Op::Settings(s) = &op {
+                cell.settings = s.clone();
+            }
+            let version = cell.state.version;
+            let (clock, user) = run_op(&mut cell.state, &cell.settings, &op, now);
+            (cell.state.version != version, clock, user, cell.state.clone(), cell.settings.clone())
+        };
+        if changed {
+            let deadline = state.next_deadline(&settings);
+            if let Err(e) = self.db.save_state(user_id, &state, deadline).await {
+                tracing::error!("saving timer state: {e:?}");
+            }
+            self.after_change(user_id, &state, &settings, clock, user, now, None).await;
+        }
+        Ok(Synced { snapshot: snapshot_of(&state, &settings, now), settings, data_version: 0 })
+    }
+
+    async fn run_serverless(&self, user_id: &str, op: Op) -> AppResult<Synced> {
+        for _attempt in 0..5 {
+            let (stored_settings, stored) = self.db.load_timer(user_id).await?;
+            let settings = match &op {
+                Op::Settings(s) => s.clone(),
+                _ => stored_settings.sanitized(),
+            };
+            let now = now_ms();
+            let (mut state, expected, scheduled, data_version) = match stored {
+                Some(st) => (st.state, Some(st.row_version), st.scheduled, st.data_version),
+                None => (TimerState::new(&settings, now), None, None, 0),
+            };
+            let version = state.version;
+            let (clock, user) = run_op(&mut state, &settings, &op, now);
+            if state.version != version || expected.is_none() {
+                let deadline = state.next_deadline(&settings);
+                if !self.db.save_state_cas(user_id, &state, expected, deadline).await? {
+                    continue; // another device saved first: reload and redo
+                }
+                self.after_change(user_id, &state, &settings, clock, user, now, Some(scheduled)).await;
+            }
+            return Ok(Synced { snapshot: snapshot_of(&state, &settings, now), settings, data_version });
+        }
+        Err(AppError::Conflict("the timer is busy, try again".into()))
+    }
+
+    /// Persist blocks, deliver to devices, notify, run webhooks, schedule the next wake-up.
+    #[allow(clippy::too_many_arguments)]
+    async fn after_change(
+        &self,
+        user_id: &str,
+        state: &TimerState,
+        settings: &Settings,
+        clock: Vec<Event>,
+        user: Vec<Event>,
+        now: i64,
+        scheduled: Option<Option<i64>>,
+    ) {
+        let events: Vec<Event> = clock.iter().chain(user.iter()).cloned().collect();
+        let mut blocks = Vec::new();
+        let mut focus_added = 0;
         for e in &events {
             if let Event::BlockEnded { record, reason } = e {
                 let reason = serde_json::to_value(reason).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-                if let Err(err) = self.db.insert_block(user_id, record, &reason) {
-                    tracing::error!("saving block: {err:?}");
+                blocks.push(Db::insert_block_stmt(user_id, record, &reason));
+                if record.phase == Phase::Pomodoro {
+                    focus_added += record.focus_ms;
                 }
-                if record.phase == Phase::Pomodoro && record.focus_ms > 0 {
-                    goal_reached = goal_reached.or(self.check_goal(user_id, settings, record.focus_ms, now));
+            }
+        }
+        if !blocks.is_empty() {
+            if let Err(e) = self.db.pipeline(blocks).await {
+                tracing::error!("saving blocks: {e:?}");
+            }
+        }
+        let goal_reached = if focus_added > 0 { self.check_goal(user_id, settings, focus_added, now).await } else { None };
+
+        let snapshot = snapshot_of(state, settings, now);
+        if self.mode == Mode::Persistent {
+            let public: Vec<&Event> = events.iter().filter(|e| !matches!(e, Event::BlockEnded { .. })).collect();
+            self.broadcast(user_id, json!({ "type": "state", "snapshot": snapshot, "events": public, "server_time": now }));
+            if let Some(streak) = goal_reached {
+                self.broadcast(user_id, json!({ "type": "goal_reached", "streak": streak, "server_time": now }));
+            }
+            self.wake.notify_one();
+        }
+
+        // Serverless: make sure something wakes us at the next deadline.
+        if let (Some(waker), Some(scheduled)) = (&self.waker, scheduled) {
+            if let Some(deadline) = state.next_deadline(settings) {
+                if scheduled != Some(deadline) {
+                    match waker.schedule(&self.http, user_id, deadline).await {
+                        Ok(()) => {
+                            let _ = self.db.set_scheduled(user_id, deadline).await;
+                        }
+                        Err(e) => tracing::warn!("scheduling wake-up: {e:#}"),
+                    }
                 }
             }
         }
 
-        let snapshot = snapshot_of(state, settings, now);
-        let public_events: Vec<&Event> = events.iter().filter(|e| !matches!(e, Event::BlockEnded { .. })).collect();
-        self.broadcast(
-            user_id,
-            json!({ "type": "state", "snapshot": snapshot, "events": public_events, "server_time": now }),
-        );
-        if let Some(streak) = goal_reached {
-            self.broadcast(user_id, json!({ "type": "goal_reached", "streak": streak, "server_time": now }));
-        }
-        self.wake.notify_one();
-
-        // Push notifications and webhooks run in the background.
-        let notification = if origin == Origin::Clock { compose_notification(&events, state, settings) } else { None };
+        // Only time passing triggers push: whoever pressed a button is looking at a screen.
+        let notification = compose_notification(&clock, state, settings);
         let goal_note = goal_reached.map(|streak| Notification {
             title: "Daily goal reached 🎯".into(),
             body: if streak > 1 { format!("{streak}-day streak — keep it going!") } else { "Great work today!".into() },
@@ -212,17 +398,17 @@ impl Hub {
             kind: "goal_reached".into(),
             ..Default::default()
         });
-        let hooks = self.db.list_webhooks(user_id).unwrap_or_default();
-        let push = self.push.clone();
-        let db = self.db.clone();
-        let http = self.http.clone();
-        let user = user_id.to_string();
+        let hooks = self.db.list_webhooks(user_id).await.unwrap_or_default();
         let mut hook_events: Vec<(String, serde_json::Value)> =
             events.iter().map(|e| (e.name().to_string(), serde_json::to_value(e).unwrap_or_default())).collect();
         if let Some(streak) = goal_reached {
             hook_events.push(("goal_reached".into(), json!({ "type": "goal_reached", "streak": streak })));
         }
-        tokio::spawn(async move {
+        let push = self.push.clone();
+        let db = self.db.clone();
+        let http = self.http.clone();
+        let user = user_id.to_string();
+        let effects = async move {
             if let Some(n) = notification {
                 push.send_to_user(&db, &user, &n).await;
             }
@@ -237,11 +423,19 @@ impl Hub {
                     }
                 }
             }
-        });
+        };
+        match self.mode {
+            // A long-running process can finish this in the background...
+            Mode::Persistent => {
+                tokio::spawn(effects);
+            }
+            // ...a serverless function is frozen after responding, so finish first.
+            Mode::Serverless => effects.await,
+        }
     }
 
     /// Returns the current streak if this block pushed today over the goal.
-    fn check_goal(&self, user_id: &str, settings: &Settings, added_ms: i64, now: i64) -> Option<u32> {
+    async fn check_goal(&self, user_id: &str, settings: &Settings, added_ms: i64, now: i64) -> Option<u32> {
         let goal = settings.daily_goal_mins as i64 * MINUTE;
         if goal <= 0 {
             return None;
@@ -250,7 +444,7 @@ impl Hub {
         let today = stats::local_date(now, tz);
         let from = today - chrono::Duration::days(400);
         let (start, end) = stats::range_bounds(from, today, tz);
-        let rows = self.db.blocks_between(user_id, start, end).ok()?;
+        let rows = self.db.blocks_between(user_id, start, end).await.ok()?;
         let records: Vec<_> = rows.into_iter().map(|r| r.record).collect();
         let daily = stats::daily_focus(&records, tz);
         let total = daily.get(&today).copied().unwrap_or(0);
@@ -262,7 +456,7 @@ impl Hub {
     }
 
     // ------------------------------------------------------------------
-    // Scheduler: the timer keeps running here while every device is off.
+    // Persistent mode scheduler: the timer keeps running here.
     // ------------------------------------------------------------------
 
     pub async fn run_scheduler(self: Arc<Self>) {
@@ -283,20 +477,11 @@ impl Hub {
                 }
             }
             for id in &due {
-                let changed = {
-                    let mut users = self.lock();
-                    let Some(cell) = users.get_mut(id) else { continue };
-                    let version = cell.state.version;
-                    let events = cell.state.tick(&cell.settings, now);
-                    (cell.state.version != version).then(|| (events, cell.state.clone(), cell.settings.clone()))
-                };
-                if let Some((events, state, settings)) = changed {
-                    self.after_change(id, &state, &settings, events, Origin::Clock, now).await;
+                if let Err(e) = self.run(id, Op::Tick).await {
+                    tracing::warn!("tick {id}: {e:?}");
                 }
             }
             if !due.is_empty() {
-                // Re-scan right away (a tick can schedule an immediate follow-up),
-                // with a tiny pause as a guard against a hot loop.
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 continue;
             }
@@ -329,16 +514,11 @@ fn compose_notification(events: &[Event], state: &TimerState, settings: &Setting
         kind: kind.into(),
         ..Default::default()
     };
-    let session_done = events.iter().find_map(|e| match e {
+    if let Some(p) = events.iter().find_map(|e| match e {
         Event::SessionCompleted { pomodoros } => Some(*pomodoros),
         _ => None,
-    });
-    if let Some(p) = session_done {
-        let mut n = base(
-            "Session complete 💪".into(),
-            format!("{p} pomodoros done. Start a new session whenever you're ready."),
-            "session_completed",
-        );
+    }) {
+        let mut n = base("Session complete 💪".into(), format!("{p} pomodoros done. Start a new session whenever you're ready."), "session_completed");
         n.actions = vec![NotificationAction::new("start", "Start focus")];
         return Some(n);
     }
@@ -348,16 +528,12 @@ fn compose_notification(events: &[Event], state: &TimerState, settings: &Setting
     }) {
         let dur = minutes(state.duration_ms);
         let mut n = if next.is_break() {
-            let mut n = base("Focus block done 🎉".into(), format!("Start your {dur} {}?", next.label().to_lowercase()), "waiting");
+            let mut n = base("Pomodoro finished 🎉".into(), format!("Start your {dur} {}?", next.label().to_lowercase()), "waiting");
             n.actions = vec![NotificationAction::new("start", "Start break"), NotificationAction::new("skip", "Skip break")];
             n
         } else {
-            let body = if state.open_ended {
-                "Ready for the next flow session?".to_string()
-            } else {
-                format!("Ready for {dur} of focus?")
-            };
-            let mut n = base("Break's over ☕".into(), body, "waiting");
+            let body = if state.open_ended { "Ready for the next flow session?".to_string() } else { format!("Ready for {dur} of focus?") };
+            let mut n = base("Break is over ☕".into(), body, "waiting");
             n.actions = vec![NotificationAction::new("start", "Start focus"), NotificationAction::new("stop", "Not now")];
             n
         };
@@ -373,9 +549,9 @@ fn compose_notification(events: &[Event], state: &TimerState, settings: &Setting
             let done = state.session.pomodoros;
             let cycles = settings.cycles;
             let progress = if cycles > 0 { format!(" ({}/{cycles} this session)", done.min(cycles)) } else { String::new() };
-            base(format!("{} — {dur}", phase.label()), format!("Focus block done{progress}. Stand up, stretch, drink water."), "break_started")
+            base(format!("{} — {dur}", phase.label()), format!("Pomodoro finished{progress}. Stand up, stretch, drink water."), "break_started")
         } else {
-            base("Back to focus 🎯".into(), format!("{dur} focus block started."), "focus_started")
+            base("Back to focus 🎯".into(), format!("{dur} pomodoro started."), "focus_started")
         };
         n.actions = vec![NotificationAction::new("skip", "Skip"), NotificationAction::new("pause", "Pause")];
         return Some(n);
@@ -386,7 +562,7 @@ fn compose_notification(events: &[Event], state: &TimerState, settings: &Setting
     }) {
         let secs = (remaining + 500) / 1000;
         let left = if secs >= 60 { format!("{} min", (secs + 30) / 60) } else { format!("{secs} s") };
-        let what = if phase.is_break() { "Break" } else { "Focus block" };
+        let what = if phase.is_break() { "Break" } else { "Pomodoro" };
         let mut n = base(format!("{left} left"), format!("{what} ends soon."), "about_to_end");
         n.actions = vec![NotificationAction::new("extend", "+5 min")];
         n.silent = true;

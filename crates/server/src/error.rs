@@ -46,6 +46,7 @@ impl From<anyhow::Error> for AppError {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl From<rusqlite::Error> for AppError {
     fn from(e: rusqlite::Error) -> Self {
         match e {

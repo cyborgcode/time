@@ -292,6 +292,7 @@ export default class KairosExtension extends Extension {
         if (locked === this._locked)
             return;
         this._locked = locked;
+        this.client.setBackground(locked);
         const s = this.client.snapshot?.state;
         if (locked) {
             this._overlay.close();

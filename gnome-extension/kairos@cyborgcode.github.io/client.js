@@ -8,7 +8,8 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 export class KairosClient {
-    constructor({ userAgent = 'kairos-gnome/0.1' } = {}) {
+    constructor({ userAgent = 'kairos-gnome/0.1', live = true } = {}) {
+        this._live = live;
         this._session = new Soup.Session({ timeout: 20, user_agent: userAgent });
         this._handlers = new Map();
         this._ws = null;
@@ -23,6 +24,13 @@ export class KairosClient {
         this.settings = null;
         this.online = false;
         this.destroyed = false;
+        // 'websocket' (self-hosted) or 'poll' (serverless hosts such as Vercel)
+        this._mode = null;
+        this._pollId = 0;
+        this._polling = false;
+        this._background = false;
+        this._dataVersion = null;
+        this._settingsKey = null;
     }
 
     // --- tiny event emitter ------------------------------------------------
@@ -53,6 +61,9 @@ export class KairosClient {
         this._token = (token || '').trim();
         if (changed) {
             this.disconnect();
+            this._mode = null;
+            this._dataVersion = null;
+            this._settingsKey = null;
             this.snapshot = null;
             if (this.configured)
                 this.connect();
@@ -123,6 +134,8 @@ export class KairosClient {
     async command(cmd) {
         const snap = await this.request('POST', '/api/timer', cmd);
         this._applySnapshot(snap, [], true);
+        if (this._mode === 'poll')
+            this._schedulePoll();
         return snap;
     }
 
@@ -146,8 +159,22 @@ export class KairosClient {
     }
 
     connect() {
-        if (!this.configured || this.destroyed || this._ws)
+        if (!this._live || !this.configured || this.destroyed || this._ws)
             return;
+        if (this._mode === null) {
+            // Ask the server how it delivers live updates.
+            this.request('GET', '/api/config', undefined, {auth: false})
+                .then(config => {
+                    this._mode = config?.realtime === 'poll' ? 'poll' : 'websocket';
+                    this.connect();
+                })
+                .catch(() => this._scheduleReconnect());
+            return;
+        }
+        if (this._mode === 'poll') {
+            this._pollNow();
+            return;
+        }
         const url = `${this._serverUrl}/api/ws?token=${encodeURIComponent(this._token)}`;
         let msg;
         try {
@@ -277,6 +304,10 @@ export class KairosClient {
     /** Drop the connection and reconnect right away (network change, resume). */
     reconnect() {
         this._retry = 0;
+        if (this._mode === 'poll') {
+            this._pollNow();
+            return;
+        }
         const ws = this._ws;
         this._ws = null;
         this._stopWatchdog();
@@ -290,7 +321,85 @@ export class KairosClient {
         this.connect();
     }
 
+    // --- polling (serverless servers) ---------------------------------------
+
+    /** Slow polling down while the screen is locked. */
+    setBackground(background) {
+        this._background = background;
+        if (!background && this._mode === 'poll')
+            this._pollNow();
+    }
+
+    _pollNow() {
+        if (this._pollId) {
+            GLib.source_remove(this._pollId);
+            this._pollId = 0;
+        }
+        if (!this._polling)
+            this._pollOnce();
+    }
+
+    async _pollOnce() {
+        if (!this.configured || this.destroyed)
+            return;
+        this._polling = true;
+        const sent = Date.now();
+        try {
+            const r = await this.request('GET', '/api/sync');
+            const rtt = Date.now() - sent;
+            if (rtt < 5000)
+                this.offset = r.server_time - (sent + rtt / 2);
+            this._retry = 0;
+            this._setOnline(true);
+            const key = JSON.stringify(r.settings);
+            if (key !== this._settingsKey) {
+                this._settingsKey = key;
+                this.settings = r.settings;
+                this._emit('settings', r.settings);
+            }
+            if (this._dataVersion !== null && r.data_version !== this._dataVersion)
+                this._emit('data', '*');
+            this._dataVersion = r.data_version;
+            const prev = this.snapshot;
+            this._applySnapshot(r.snapshot, deriveEvents(prev, r.snapshot), true);
+        } catch (e) {
+            if (e.status === undefined) {
+                this._setOnline(false);
+                this._retry++;
+            }
+        }
+        this._polling = false;
+        this._schedulePoll();
+    }
+
+    _schedulePoll() {
+        if (this.destroyed || !this.configured)
+            return;
+        if (this._pollId)
+            GLib.source_remove(this._pollId);
+        const s = this.snapshot?.state;
+        const active = s && s.status !== 'stopped';
+        let delay = this.online ? (active ? 5000 : 15000) : Math.min(60000, 2000 * 2 ** this._retry);
+        if (this._background)
+            delay *= 4;
+        // Wake up right when the running block ends.
+        if (s && s.status === 'running' && s.started_at !== null && s.started_at !== undefined) {
+            const untilEnd = s.started_at + s.paused_ms + s.duration_ms - this.now() + 300;
+            if (untilEnd > 0 && untilEnd < delay)
+                delay = untilEnd;
+        }
+        this._pollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, Math.round(delay), () => {
+            this._pollId = 0;
+            this._pollOnce();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
     disconnect() {
+        if (this._pollId) {
+            GLib.source_remove(this._pollId);
+            this._pollId = 0;
+        }
         if (this._reconnectId) {
             GLib.source_remove(this._reconnectId);
             this._reconnectId = 0;
@@ -316,6 +425,38 @@ export class KairosClient {
         this._handlers.clear();
         this._session.abort();
     }
+}
+
+/**
+ * Turn two consecutive snapshots into the events a WebSocket would have
+ * delivered (used when polling): finished / started / waiting / paused …
+ */
+export function deriveEvents(prev, next) {
+    if (!prev || !next)
+        return [];
+    const p = prev.state;
+    const n = next.state;
+    const events = [];
+    const endedNaturally = p.status === 'running' && p.started_at !== null && !p.open_ended &&
+        p.started_at + p.paused_ms + p.duration_ms <= next.server_time + 1500;
+    if (p.block_id !== n.block_id) {
+        if (endedNaturally)
+            events.push({type: 'finished', phase: p.phase, next: n.phase});
+        if (endedNaturally && p.phase === 'long_break' && p.session.id !== n.session.id)
+            events.push({type: 'session_completed', pomodoros: p.session.pomodoros});
+        if (n.status === 'running')
+            events.push({type: 'started', phase: n.phase, auto: !!n.auto_started});
+        else if (n.status === 'waiting')
+            events.push({type: 'waiting', next: n.phase});
+    } else if (p.status !== n.status) {
+        if (n.status === 'paused')
+            events.push({type: 'paused', phase: n.phase});
+        else if (n.status === 'running')
+            events.push(p.status === 'paused' ? {type: 'resumed', phase: n.phase} : {type: 'started', phase: n.phase, auto: !!n.auto_started});
+        else if (n.status === 'stopped')
+            events.push({type: 'stopped', phase: p.phase});
+    }
+    return events;
 }
 
 /** Elapsed / remaining computed from the authoritative timestamps. */

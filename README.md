@@ -21,21 +21,26 @@ The difference: **the timer runs on your server**, not on a device.
 
 ```mermaid
 flowchart LR
-  subgraph Server["kairos-server (Rust: axum + SQLite)"]
-    E[kairos-core<br/>timer engine] --- S[(SQLite)]
-    E --- Sch[scheduler<br/>sleeps until the next deadline]
+  subgraph Vercel["Vercel (free Hobby plan)"]
+    W[PWA static files]
+    F["Rust function<br/>kairos-server + kairos-core"]
   end
-  PWA["PWA (phone / browser)"] <-- WebSocket + REST --> Server
-  GX["GNOME Shell extension"] <-- WebSocket + REST --> Server
-  CLI["kairos CLI"] <-- WebSocket + REST --> Server
-  Server -- Web Push --> Phone["phone, app closed"]
-  Server -- webhooks --> Hooks["Discord, Home Assistant, Sheets…"]
+  F --- T[(Turso<br/>SQLite in the cloud)]
+  Q[Upstash QStash] -- "wakes the function<br/>when a block ends" --> F
+  PWA["PWA (phone / browser)"] <-- REST + polling --> F
+  GX["GNOME Shell extension"] <-- REST + polling --> F
+  CLI["kairos CLI"] <-- REST + polling --> F
+  F -- Web Push --> Phone["phone, app closed"]
 ```
+
+The same code also runs as one long-lived server (Docker / systemd) with a local SQLite
+file, WebSocket push to devices and an in-process scheduler; see *Self-hosting* below.
 
 | Path | What it is |
 |---|---|
 | `crates/core` | The timer engine: a pure state machine (no I/O) with unit tests. |
-| `crates/server` | Sync server: accounts, WebSocket live state, REST API, Web Push, webhooks, daily backups, serves the PWA. |
+| `crates/server` | Sync server library + self-hosted binary: accounts, REST API, live state (WebSocket or polling), Web Push, webhooks. |
+| `api/main.rs`, `vercel.json` | The same server packaged as a single Vercel function. |
 | `crates/cli` | `kairos` command line: controls, status-bar output, shell hooks. |
 | `web/` | The PWA (vanilla JS, no build step), styled after libadwaita / Focus Timer. |
 | `gnome-extension/` | GNOME Shell extension for Ubuntu (GNOME 46–50). |
@@ -49,11 +54,18 @@ $$
 t_\text{left} = d - \bigl(t_\text{now} - t_\text{start} - t_\text{paused}\bigr)
 $$
 
-and corrects for clock skew with a ping/pong offset. The server's scheduler sleeps
-until the next deadline (end of block, *"1 minute left"* warning, session expiry),
-then advances the timer, saves it, broadcasts it and sends push notifications.
-Auto-started blocks begin at the **exact** end of the previous one, so a server
-that was asleep for a minute doesn't make the timer drift.
+and corrects for clock skew. Whenever the server handles a request, or is woken up at a
+deadline (end of block, *"1 minute left"* warning, session expiry), it advances the timer
+to "now", saves it and sends push notifications. Auto-started blocks begin at the
+**exact** end of the previous one, so a late wake-up never makes the timer drift.
+
+On Vercel nothing runs between requests, so:
+- devices **poll** `/api/sync` (every 3–5 s while a block is active, slower otherwise)
+  and re-check **exactly when a block ends**, so transitions appear on time;
+- saves use a **version check** (compare-and-swap), so two devices pressing buttons at
+  the same moment can't overwrite each other;
+- **Upstash QStash** calls the function back at the next deadline, so your phone is
+  notified even when every device is closed.
 
 ## Features
 
@@ -98,7 +110,38 @@ that was asleep for a minute doesn't make the timer drift.
 
 ## Getting started
 
-### 1. Run the server
+### 1. Put the server online
+
+#### Option A — Vercel, free (recommended)
+
+Everything below fits in free plans: Vercel Hobby, Turso Free and Upstash QStash Free.
+
+1. **Database — Turso (free).** Sign up at [turso.tech](https://turso.tech) and create a
+   database in the region closest to you. Copy its **URL** (`libsql://…turso.io`) and
+   create an **auth token**. With the CLI that's
+   `turso db create kairos`, `turso db show kairos --url` and `turso db tokens create kairos`.
+2. **Deploy.** On [vercel.com/new](https://vercel.com/new), import this GitHub repository.
+   Keep the defaults (no framework). Under *Environment Variables* add:
+
+   | Name | Value |
+   |---|---|
+   | `TURSO_DATABASE_URL` | the `libsql://…` URL |
+   | `TURSO_AUTH_TOKEN` | the token |
+   | `KAIROS_VAPID_SUBJECT` | `mailto:` + your email (push services require a contact) |
+
+   Click **Deploy**. The first build compiles the Rust function and takes a few minutes.
+3. **Phone notifications with every device closed (optional but recommended).**
+   In the Vercel project: *Storage / Integrations → Upstash → QStash*, connect it to the
+   project (it adds `QSTASH_TOKEN` and `QSTASH_URL`), then **Redeploy**.
+   Without it, transitions still happen on time whenever a device is open. With it, the
+   server wakes itself at every block end and pushes to your phone.
+4. Open `https://<your-project>.vercel.app`. The first account you create is the owner;
+   set `KAIROS_SIGNUP=open` if friends should be able to join.
+
+Tip: in *Project → Settings → Functions*, choose the function region closest to your
+Turso database (e.g. both in Frankfurt) for snappier buttons.
+
+#### Option B — Self-hosting
 
 **Try it locally:**
 
@@ -114,19 +157,23 @@ On any small VPS or home server, point a domain at it, then:
 KAIROS_DOMAIN=kairos.example.com KAIROS_CONTACT=mailto:you@example.com docker compose up -d
 ```
 
-Caddy gets a Let's Encrypt certificate automatically. No domain? A free
-[Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)
-or [Tailscale Funnel](https://tailscale.com/kb/1223/funnel) in front of `localhost:8080` works too.
-A systemd unit for running without Docker is in `deploy/`.
+Caddy gets a Let's Encrypt certificate automatically. A systemd unit for running without
+Docker is in `deploy/`. Self-hosted, devices get updates instantly over WebSockets and no
+QStash is needed.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `KAIROS_BIND` | `0.0.0.0:8080` | Listen address |
-| `KAIROS_DATA_DIR` | `./data` | SQLite database, push keys, backups |
-| `KAIROS_WEB_DIR` | `./web` | PWA files |
+| `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | — | Use a Turso database (required on Vercel) |
+| `QSTASH_TOKEN`, `QSTASH_URL` | — | Exact wake-ups on serverless hosts |
+| `KAIROS_PUBLIC_URL` | Vercel's production URL | Address QStash calls back |
+| `KAIROS_MODE` | `serverless` on Vercel, else `persistent` | Override the mode |
+| `KAIROS_BIND` | `0.0.0.0:8080` | Listen address (self-hosted) |
+| `KAIROS_DATA_DIR` | `./data` | SQLite database, push keys, backups (self-hosted) |
+| `KAIROS_WEB_DIR` | `./web` | PWA files (self-hosted) |
 | `KAIROS_SIGNUP` | `first` | `first` = only the first account; `open` = friends can sign up; `closed` |
 | `KAIROS_VAPID_SUBJECT` | `mailto:admin@localhost` | Contact address sent to push services |
-| `KAIROS_BACKUPS` | `7` | Daily backups to keep (0 disables) |
+| `KAIROS_BACKUPS` | `7` | Daily backups to keep (self-hosted; 0 disables) |
+| `CRON_SECRET` | derived | Protects `/api/cron/tick` (use it from Vercel Cron or cron-job.org) |
 | `KAIROS_WEBHOOKS_ALLOW_PRIVATE` | `0` | `1` lets webhooks target LAN addresses (self-hosting) |
 
 ### 2. Phone (PWA)
@@ -148,8 +195,11 @@ make install          # builds the zip and installs it for your user
 gnome-extensions enable kairos@cyborgcode.github.io
 ```
 
-Open the extension's preferences → **Integrations** → *Sign In…* (or paste a token from
-the web app: ☰ → Preferences → Integrations → *Connect…*). The default shortcuts are
+Open the extension's preferences → **Integrations** → *Sign In…*, enter your server
+address (e.g. `https://<your-project>.vercel.app`), username and password. You can also paste
+a token from the web app (☰ → Preferences → Integrations → *Connect…*). The extension detects
+a serverless server automatically and switches to polling (faster while a block runs,
+slower while the screen is locked). The default shortcuts are
 <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> to start / pause and <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>N</kbd> to skip.
 
 ### 4. Command line (optional)
@@ -182,7 +232,8 @@ Every client uses the same small API, so you can script anything with a device t
 |---|---|
 | `GET /api/timer` · `POST /api/timer` `{"action": "start" \| "pause" \| "resume" \| "toggle" \| "stop" \| "skip" \| "reset" \| "extend" \| "rewind" \| "set_focus", …}` | Timer state / commands |
 | `POST /api/timer/{toggle,start,pause,skip,stop,extend?minutes=5,…}` | One-liners for scripts and shortcuts |
-| `GET /api/ws?token=…` | Live state (WebSocket) |
+| `GET /api/ws?token=…` | Live state (WebSocket, self-hosted) |
+| `GET /api/sync` | Timer + settings + list-change counter (polling, serverless) |
 | `GET/PUT /api/settings` | Synced settings |
 | `/api/subjects`, `/api/tasks`, `/api/exams`, `/api/distractions`, `/api/blocks` | Study data (CRUD) |
 | `GET /api/stats?from=YYYY-MM-DD&to=…`, `GET /api/stats/summary` | Statistics |
@@ -194,6 +245,8 @@ Every client uses the same small API, so you can script anything with a device t
 ```bash
 cargo test --workspace                 # engine tests (cycles, 75% rule, Flowtime, expiry, stats…)
 KAIROS_WEB_DIR=web cargo run -p kairos-server
+KAIROS_MODE=serverless cargo run -p kairos-server   # try the Vercel code path locally
+cargo build --bin main                 # the Vercel function
 cd gnome-extension && make link        # symlink the extension for development
 ```
 

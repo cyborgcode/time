@@ -1,0 +1,6 @@
+target/
+docs/
+gnome-extension/
+data/
+*.zip
+*.db

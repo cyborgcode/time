@@ -23,13 +23,22 @@ export class Client extends EventTarget {
     this.ws = null;
     this.retry = 0;
     this.queue = JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]');
+    // 'websocket' (self-hosted) or 'poll' (serverless hosts such as Vercel).
+    this.realtime = 'websocket';
+    this.dataVersion = null;
+    this.settingsKey = null;
+    this.pollTimer = null;
     window.addEventListener('online', () => this.connect());
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && this.token) {
-        if (!this.ws || this.ws.readyState > 1) this.connect();
-        else this.ping();
-      }
+      if (document.visibilityState !== 'visible' || !this.token) return;
+      if (this.realtime === 'poll') this.pollNow();
+      else if (!this.ws || this.ws.readyState > 1) this.connect();
+      else this.ping();
     });
+  }
+
+  setRealtime(mode) {
+    this.realtime = mode === 'poll' ? 'poll' : 'websocket';
   }
 
   now() {
@@ -158,6 +167,7 @@ export class Client extends EventTarget {
 
   connect() {
     if (!this.token) return;
+    if (this.realtime === 'poll') return this.pollNow();
     if (this.ws && this.ws.readyState <= 1) return;
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${location.host}/api/ws?token=${encodeURIComponent(this.token)}`);
@@ -213,7 +223,62 @@ export class Client extends EventTarget {
     ws.onerror = () => ws.close();
   }
 
+  // --- polling (serverless) -------------------------------------------
+
+  pollNow() {
+    clearTimeout(this.pollTimer);
+    this.pollTimer = null;
+    if (this.polling) return;
+    this.pollOnce();
+  }
+
+  async pollOnce() {
+    if (!this.token) return;
+    this.polling = true;
+    const sent = Date.now();
+    try {
+      const r = await this.get('/api/sync');
+      const rtt = Date.now() - sent;
+      if (rtt < 5000) {
+        this.offset = r.server_time - (sent + rtt / 2);
+        this.offsetFromPing = true;
+      }
+      this.setOnline(true);
+      if (this.queue.length) this.flushQueue();
+      const key = JSON.stringify(r.settings);
+      if (key !== this.settingsKey) {
+        const first = this.settingsKey === null;
+        this.settingsKey = key;
+        this.settings = r.settings;
+        if (!first) this.emit('settings', r.settings);
+      }
+      if (this.dataVersion !== null && r.data_version !== this.dataVersion) this.emit('data', '*');
+      this.dataVersion = r.data_version;
+      const prev = this.snapshot;
+      this.applySnapshot(r.snapshot, deriveEvents(prev, r.snapshot), r.server_time, true);
+    } catch (e) {
+      if (!(e instanceof ApiError)) this.setOnline(false);
+    }
+    this.polling = false;
+    this.schedulePoll();
+  }
+
+  /** Poll often while a block is active, and exactly when it ends. */
+  schedulePoll() {
+    clearTimeout(this.pollTimer);
+    if (!this.token || document.visibilityState === 'hidden') return;
+    const s = this.snapshot?.state;
+    const active = s && s.status !== 'stopped';
+    let delay = this.online ? (active ? 3000 : 6000) : 10000;
+    if (s && s.status === 'running' && s.started_at != null) {
+      const untilEnd = s.started_at + s.paused_ms + s.duration_ms - this.now() + 300;
+      if (untilEnd > 0 && untilEnd < delay) delay = untilEnd;
+    }
+    this.pollTimer = setTimeout(() => this.pollOnce(), delay);
+  }
+
   disconnect() {
+    clearTimeout(this.pollTimer);
     const ws = this.ws;
     this.ws = null;
     ws?.close();
@@ -229,6 +294,30 @@ export class Client extends EventTarget {
     this.online = v;
     this.emit('online', v);
   }
+}
+
+/**
+ * Turn two consecutive snapshots into the events a WebSocket would have
+ * delivered (used when polling): finished / started / waiting / paused …
+ */
+export function deriveEvents(prev, next) {
+  if (!prev || !next) return [];
+  const p = prev.state;
+  const n = next.state;
+  const events = [];
+  const endedNaturally = p.status === 'running' && p.started_at != null && !p.open_ended
+    && p.started_at + p.paused_ms + p.duration_ms <= next.server_time + 1500;
+  if (p.block_id !== n.block_id) {
+    if (endedNaturally) events.push({ type: 'finished', phase: p.phase, next: n.phase });
+    if (endedNaturally && p.phase === 'long_break' && p.session.id !== n.session.id) events.push({ type: 'session_completed', pomodoros: p.session.pomodoros });
+    if (n.status === 'running') events.push({ type: 'started', phase: n.phase, auto: !!n.auto_started });
+    else if (n.status === 'waiting') events.push({ type: 'waiting', next: n.phase });
+  } else if (p.status !== n.status) {
+    if (n.status === 'paused') events.push({ type: 'paused', phase: n.phase });
+    else if (n.status === 'running') events.push(p.status === 'paused' ? { type: 'resumed', phase: n.phase } : { type: 'started', phase: n.phase, auto: !!n.auto_started });
+    else if (n.status === 'stopped') events.push({ type: 'stopped', phase: p.phase });
+  }
+  return events;
 }
 
 // The service worker can't read localStorage; give it the token through IndexedDB

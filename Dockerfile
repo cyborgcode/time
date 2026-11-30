@@ -3,6 +3,7 @@ FROM rust:1-bookworm AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
+COPY api api
 RUN cargo build --release -p kairos-server -p kairos-cli
 
 FROM debian:bookworm-slim

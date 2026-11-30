@@ -247,7 +247,7 @@ fn stats_split_across_midnight_in_local_time() {
     };
     let d1 = NaiveDate::from_ymd_opt(2024, 3, 10).unwrap();
     let d2 = NaiveDate::from_ymd_opt(2024, 3, 11).unwrap();
-    let r = stats::build_report(&[rec.clone()], tz, d1, d2);
+    let r = stats::build_report(std::slice::from_ref(&rec), tz, d1, d2);
     assert_eq!(r.days[0].focus_ms, 10 * MINUTE);
     assert_eq!(r.days[1].focus_ms, 10 * MINUTE);
     assert_eq!(r.days[0].pomodoros, 1);
