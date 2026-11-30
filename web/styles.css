@@ -480,15 +480,18 @@ dialog.adw-dialog.closing::backdrop { animation: fadeout .16s ease forwards; }
   padding: 2px 7px; border-radius: 6px; background: var(--button); box-shadow: inset 0 -1px var(--line);
 }
 
-/* Stats: the chart keeps its phone size on the left (and stays in view while
-   the list scrolls); the figures, progress and log sit next to it. */
-[data-layout="desktop"] .stats-page {
-  max-width: 1000px; padding-top: 40px; display: grid; grid-template-columns: 400px minmax(0, 1fr);
-  column-gap: 56px; align-items: start;
-}
-[data-layout="desktop"] .stats-main { position: sticky; top: 24px; }
-[data-layout="desktop"] .stats-side > .stat-grid { margin-top: 4px; }
-[data-layout="desktop"] .stats-side > .stats-extra { margin-top: 36px; }
+/* Stats: use the width — taller chart, figures in one row, panels side by side. */
+[data-layout="desktop"] .stats-page { max-width: 1080px; padding-top: 40px; }
+[data-layout="desktop"] .stats-head h1 { font-size: 30px; }
+[data-layout="desktop"] .stats-head .sub { font-size: 14px; }
+[data-layout="desktop"] .chart .y-axis, [data-layout="desktop"] .chart .plot, [data-layout="desktop"] .chart-empty { height: 240px; }
+[data-layout="desktop"] .chart .y-axis, [data-layout="desktop"] .chart .x-axis { font-size: 13px; }
+[data-layout="desktop"] .chart .col .back, [data-layout="desktop"] .chart .col .front { width: min(34px, 70%); border-radius: 14px; }
+[data-layout="desktop"] .calendar { max-width: 620px; margin: 0 auto; }
+[data-layout="desktop"] .stat-grid { grid-template-columns: repeat(4, 1fr); margin-top: 40px; }
+[data-layout="desktop"] .stat-grid .value { font-size: 30px; }
+[data-layout="desktop"] .stats-extra { display: grid; grid-template-columns: 1fr 1fr; column-gap: 32px; align-items: start; margin-top: 44px; }
+[data-layout="desktop"] .stats-extra > :not(.group) { grid-column: 1 / -1; }
 
 /* Preferences: a little more room for the settings column. */
 [data-layout="desktop"] .prefs-scroll .page { max-width: 680px; padding-top: 28px; }
