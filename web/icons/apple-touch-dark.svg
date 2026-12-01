@@ -4,11 +4,11 @@
   </defs>
   <rect width="512" height="512" fill="url(#face)"/>
   <g transform="translate(256 256) scale(1.1852) translate(-256 -247.5)">
-    <rect x="223" y="70" width="66" height="34" rx="13" fill="#f6f5f4"/>
-    <rect x="244" y="98" width="24" height="26" fill="#f6f5f4"/>
+    <rect x="223" y="70" width="66" height="34" rx="13" fill="#cfcfd4"/>
+    <rect x="244" y="98" width="24" height="26" fill="#cfcfd4"/>
     <circle cx="256" cy="276" r="132" fill="none" stroke="#3a3a40" stroke-width="34"/>
-    <path d="M256 144 A132 132 0 1 1 141.7 210" fill="none" stroke="#f6f5f4" stroke-width="34" stroke-linecap="round"/>
-    <path d="M256 276 L256 196" stroke="#f6f5f4" stroke-width="22" stroke-linecap="round"/>
-    <circle cx="256" cy="276" r="22" fill="#f6f5f4"/>
+    <path d="M256 144 A132 132 0 1 1 141.7 210" fill="none" stroke="#cfcfd4" stroke-width="34" stroke-linecap="round"/>
+    <path d="M256 276 L256 196" stroke="#cfcfd4" stroke-width="22" stroke-linecap="round"/>
+    <circle cx="256" cy="276" r="22" fill="#cfcfd4"/>
   </g>
 </svg>
