@@ -43,6 +43,9 @@ export function savePrefs() {
 export function applyTheme() {
   const t = prefs.theme === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : prefs.theme;
   document.documentElement.dataset.theme = t;
+  // The status bar (iPhone) and browser bar follow the app's theme, even
+  // when it differs from the system's.
+  for (const meta of document.querySelectorAll('meta[name="theme-color"]')) meta.content = t === 'dark' ? '#18181b' : '#fafafb';
   // iOS saves the home-screen icon once, when you add the app: offer the twin
   // that matches the appearance you're in at that moment.
   const touch = document.querySelector('link[rel="apple-touch-icon"]');

@@ -40,28 +40,30 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --window-bg: #222226;
-  --view-bg: #1d1d20;
-  --header-bg: #2e2e32;
-  --sidebar-bg: #2e2e32;
-  --card-bg: #36363a;
+  /* Near-black, in layers: page < header and sidebar < cards < menus. */
+  --window-bg: #111113;
+  --view-bg: #0b0b0d;
+  --header-bg: #18181b;
+  --sidebar-bg: #18181b;
+  --card-bg: #1f1f23;
   --fg: #ffffff;
   --strong: #f6f5f4;
-  --strong-fg: #222226;
+  --strong-fg: #111113;
   --dim: rgb(255 255 255 / 55%);
   --faint: rgb(255 255 255 / 30%);
-  --line: rgb(0 0 6 / 36%);
-  --track: rgb(255 255 255 / 12%);
-  --bar-back: rgb(255 255 255 / 22%);
-  --button: rgb(255 255 255 / 10%);
-  --button-hover: rgb(255 255 255 / 15%);
-  --button-active: rgb(255 255 255 / 30%);
+  --line: rgb(0 0 0 / 55%);
+  --track: rgb(255 255 255 / 11%);
+  --bar-back: rgb(255 255 255 / 20%);
+  --button: rgb(255 255 255 / 9%);
+  --button-hover: rgb(255 255 255 / 14%);
+  --button-active: rgb(255 255 255 / 26%);
   --row-hover: rgb(255 255 255 / 4%);
   --selected: rgb(255 255 255 / 10%);
   --accent: #78aeed;
-  --card-shadow: 0 0 0 1px rgb(0 0 6 / 9%), 0 1px 3px 1px rgb(0 0 6 / 15%), 0 2px 6px 2px rgb(0 0 6 / 6%);
-  --popover-shadow: 0 1px 5px 1px rgb(0 0 6 / 30%), 0 2px 14px 3px rgb(0 0 6 / 15%);
-  --dialog-backdrop: rgb(0 0 6 / 50%);
+  /* Shadows vanish on black: a faint light outline keeps cards apart. */
+  --card-shadow: 0 0 0 1px rgb(255 255 255 / 6%), 0 1px 3px 1px rgb(0 0 0 / 40%);
+  --popover-shadow: 0 0 0 1px rgb(255 255 255 / 8%), 0 2px 14px 3px rgb(0 0 0 / 50%);
+  --dialog-backdrop: rgb(0 0 0 / 60%);
 }
 
 * { box-sizing: border-box; }
@@ -163,7 +165,7 @@ body.prefs-mode #view { overflow: hidden; padding-bottom: 0; }
   background: var(--view-bg); box-shadow: var(--popover-shadow), 0 0 0 1px var(--line);
   animation: pop .12s ease-out;
 }
-[data-theme="dark"] .popover { background: #383838; }
+[data-theme="dark"] .popover { background: #232327; }
 @keyframes pop { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
 .popover .menu-item {
   display: flex; width: 100%; align-items: center; gap: 10px; text-align: left;
