@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <style>.top{stop-color:#ffffff}.bottom{stop-color:#ebebed}.edge{fill:#c0bfbc}.track{stroke:#deddda}.ink{fill:#3d3846}.inks{stroke:#3d3846}@media (prefers-color-scheme: dark){.top{stop-color:#424248}.bottom{stop-color:#2f2f34}.edge{fill:#1c1c20}.track{stroke:#56565d}.ink{fill:#f6f5f4}.inks{stroke:#f6f5f4}}</style>
+  <style>.top{stop-color:#ffffff}.bottom{stop-color:#ebebed}.edge{fill:#c0bfbc}.track{stroke:#deddda}.ink{fill:#3d3846}.inks{stroke:#3d3846}@media (prefers-color-scheme: dark){.top{stop-color:#232327}.bottom{stop-color:#111113}.edge{fill:#050506}.track{stroke:#3a3a40}.ink{fill:#f6f5f4}.inks{stroke:#f6f5f4}}</style>
   <defs>
     <linearGradient id="face" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="top"/><stop offset="1" class="bottom"/></linearGradient>
   </defs>

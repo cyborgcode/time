@@ -14,7 +14,7 @@ OUT = sys.argv[1]
 THEMES = {
     #        face top,  face bottom, edge,      track,     ink
     'light': ('#ffffff', '#ebebed', '#c0bfbc', '#deddda', '#3d3846'),
-    'dark':  ('#424248', '#2f2f34', '#1c1c20', '#56565d', '#f6f5f4'),
+    'dark':  ('#232327', '#111113', '#050506', '#3a3a40', '#f6f5f4'),
 }
 
 # The stopwatch, drawn for a 512 tile whose face spans x 40-472, y 36-458.
