@@ -4,7 +4,7 @@
   </defs>
   <rect x="40" y="54" width="432" height="422" rx="96" fill="#a8a7ad"/>
   <rect x="40" y="36" width="432" height="422" rx="96" fill="url(#face)"/>
-  <g>
+  <g transform="translate(256 247.5) scale(0.9200) translate(-256 -247.5)">
     <rect x="223" y="70" width="66" height="34" rx="13" fill="#3d3846"/>
     <rect x="244" y="98" width="24" height="26" fill="#3d3846"/>
     <circle cx="256" cy="276" r="132" fill="none" stroke="#bdbcc2" stroke-width="34"/>

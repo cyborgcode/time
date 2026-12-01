@@ -3,7 +3,7 @@
     <linearGradient id="face" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e6e6ea"/><stop offset="1" stop-color="#d3d3d8"/></linearGradient>
   </defs>
   <rect width="512" height="512" fill="url(#face)"/>
-  <g transform="translate(256 256) scale(1.0000) translate(-256 -247.5)">
+  <g transform="translate(256 256) scale(0.9200) translate(-256 -247.5)">
     <rect x="223" y="70" width="66" height="34" rx="13" fill="#3d3846"/>
     <rect x="244" y="98" width="24" height="26" fill="#3d3846"/>
     <circle cx="256" cy="276" r="132" fill="none" stroke="#bdbcc2" stroke-width="34"/>

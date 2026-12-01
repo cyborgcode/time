@@ -25,6 +25,12 @@ GLYPH = '''<rect x="223" y="70" width="66" height="34" rx="13" fill="{ink}"/>
     <path d="M256 276 L256 196" stroke="{ink}" stroke-width="22" stroke-linecap="round"/>
     <circle cx="256" cy="276" r="22" fill="{ink}"/>'''
 CENTER_Y = 247.5  # middle of the stopwatch and of the face
+GLYPH_SCALE = 0.92  # the stopwatch's size inside the tile
+
+
+def placed(glyph, scale=GLYPH_SCALE, center_y=CENTER_Y):
+    """The stopwatch scaled about its own centre, which lands on (256, 256 or CENTER_Y)."""
+    return f'<g transform="translate(256 {center_y}) scale({scale:.4f}) translate(-256 -{CENTER_Y})">\n    {glyph}\n  </g>'
 
 
 def tile(theme):
@@ -36,9 +42,7 @@ def tile(theme):
   </defs>
   <rect x="40" y="54" width="432" height="422" rx="96" fill="{edge}"/>
   <rect x="40" y="36" width="432" height="422" rx="96" fill="url(#face)"/>
-  <g>
-    {GLYPH.format(ink=ink, track=track)}
-  </g>
+  {placed(GLYPH.format(ink=ink, track=track))}
 </svg>
 '''
 
@@ -55,9 +59,7 @@ def adaptive():
   </defs>
   <rect class="edge" x="40" y="54" width="432" height="422" rx="96"/>
   <rect x="40" y="36" width="432" height="422" rx="96" fill="url(#face)"/>
-  <g>
-    {glyph}
-  </g>
+  {placed(glyph)}
 </svg>
 '''
 
@@ -71,9 +73,7 @@ def square(theme, scale):
     <linearGradient id="face" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{top}"/><stop offset="1" stop-color="{bottom}"/></linearGradient>
   </defs>
   <rect width="512" height="512" fill="url(#face)"/>
-  <g transform="translate(256 256) scale({scale:.4f}) translate(-256 -{CENTER_Y})">
-    {GLYPH.format(ink=ink, track=track)}
-  </g>
+  {placed(GLYPH.format(ink=ink, track=track), scale * GLYPH_SCALE, 256)}
 </svg>
 '''
 
