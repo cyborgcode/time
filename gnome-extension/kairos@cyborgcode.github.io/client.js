@@ -81,6 +81,10 @@ export class KairosClient {
         this._serverUrl = '';
         this._token = '';
         this.offset = 0;
+        this._clock = []; // recent clock readings, see _clockSample()
+        this._lastNow = 0;
+        this._cmdSeq = 0; // timer commands so far
+        this._inflight = 0; // timer commands still on their way to the server
         this.snapshot = null;
         this.settings = null;
         this.online = false;
@@ -199,7 +203,26 @@ export class KairosClient {
 
     now() {
         // Whole milliseconds: the engine and the server use integer timestamps.
-        return Math.round(Date.now() + this.offset);
+        const t = Math.round(Date.now() + this.offset);
+        // Never step back: a small correction holds the clock for a moment
+        // instead of making the countdown jump backwards.
+        if (t < this._lastNow && this._lastNow - t < 2000)
+            return this._lastNow;
+        this._lastNow = t;
+        return t;
+    }
+
+    // One clock reading from a timed round trip (NTP-style). The reading with
+    // the least network delay from the last two minutes wins, so one slow
+    // reply (a serverless cold start) can't drag the clock around.
+    _clockSample(sent, got, received, replied) {
+        if (replied === undefined || replied === null || got - sent > 10000)
+            return;
+        const t1 = received ?? replied;
+        const offset = (t1 - sent + (replied - got)) / 2;
+        const delay = got - sent - (replied - t1);
+        this._clock = [...this._clock.filter(c => got - c.at < 120000).slice(-7), {offset, delay, at: got}];
+        this.offset = this._clock.reduce((a, b) => b.delay < a.delay ? b : a).offset;
     }
 
     // --- REST ---------------------------------------------------------------
@@ -263,6 +286,7 @@ export class KairosClient {
     async command(cmd) {
         const now = this.now();
         const at = cmd.at ?? now;
+        this._cmdSeq++;
         if (this.engine && this.snapshot && this.settings) {
             try {
                 const state = this.snapshot.state;
@@ -277,8 +301,16 @@ export class KairosClient {
             this._enqueue({...cmd, at});
             return this.snapshot;
         }
+        // Sent with the moment it happened, so the server switches at exactly
+        // the time shown here instead of when the request arrives.
+        this._inflight++;
         try {
-            const snap = await this.request('POST', '/api/timer', cmd);
+            let snap;
+            try {
+                snap = await this.request('POST', '/api/timer', {...cmd, at});
+            } finally {
+                this._inflight--;
+            }
             this._applySnapshot(snap, []);
             if (this._mode === 'poll')
                 this._schedulePoll();
@@ -504,7 +536,7 @@ export class KairosClient {
             this._awaitingPong = false;
             const rtt = Date.now() - msg.t;
             if (rtt >= 0 && rtt < 5000)
-                this.offset = msg.server_time - (msg.t + rtt / 2);
+                this._clockSample(msg.t, Date.now(), msg.server_time, msg.server_time);
             break;
         }
         }
@@ -601,14 +633,14 @@ export class KairosClient {
         if (!this.configured || this.destroyed)
             return;
         this._polling = true;
-        const sent = Date.now();
         try {
             if (this.queue.length)
                 await this._flushQueue();
+            const seq = this._cmdSeq;
+            const sent = Date.now();
             const r = await this.request('GET', '/api/sync');
-            const rtt = Date.now() - sent;
-            if (rtt < 5000)
-                this.offset = r.server_time - (sent + rtt / 2);
+            this._clockSample(sent, Date.now(), r.received_at, r.server_time);
+            r.stale = seq !== this._cmdSeq || this._inflight > 0;
             this._retry = 0;
             this._setOnline(true);
             const key = JSON.stringify(r.settings);
@@ -623,8 +655,12 @@ export class KairosClient {
             this._dataVersion = r.data_version;
             if (this.queue.length)
                 await this._flushQueue();
-            const prev = this.snapshot && !this.snapshot.local ? this.snapshot : null;
-            this._applySnapshot(r.snapshot, deriveEvents(prev, r.snapshot));
+            // A command sent since this poll left is newer than its answer:
+            // showing the answer would briefly undo the command.
+            if (!r.stale) {
+                const prev = this.snapshot && !this.snapshot.local ? this.snapshot : null;
+                this._applySnapshot(r.snapshot, deriveEvents(prev, r.snapshot));
+            }
         } catch (e) {
             if (e.status === undefined) {
                 this._setOnline(false);

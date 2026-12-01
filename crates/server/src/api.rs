@@ -858,11 +858,15 @@ async fn remove_demo_rows(app: &AppState, user_id: &str) -> AppResult<u64> {
 
 /// Timer, settings and a change counter for lists, in one small response.
 async fn sync(State(app): State<AppState>, auth: AuthUser) -> AppResult<Json<Value>> {
+    // Both ends of the server's work, so clients can set their clocks without
+    // counting the database time as network delay (NTP-style).
+    let received_at = now_ms();
     let synced = app.hub.sync(&auth.user_id).await?;
     Ok(Json(json!({
         "snapshot": synced.snapshot,
         "settings": synced.settings,
         "data_version": synced.data_version,
+        "received_at": received_at,
         "server_time": now_ms(),
     })))
 }

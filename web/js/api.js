@@ -64,6 +64,10 @@ export class Client extends EventTarget {
     this.token = localStorage.getItem(TOKEN_KEY);
     const cache = read(CACHE_KEY, {});
     this.offset = cache.offset || 0; // server_time - local time
+    this.clock = []; // recent clock readings, see clockSample()
+    this.lastNow = 0;
+    this.cmdSeq = 0; // timer taps so far
+    this.inflight = 0; // timer taps still on their way to the server
     this.snapshot = cache.snapshot || null;
     this.settings = cache.settings || null;
     this.serverVersion = cache.serverVersion || 0;
@@ -112,7 +116,28 @@ export class Client extends EventTarget {
 
   now() {
     // Whole milliseconds: the engine and the server use integer timestamps.
-    return Math.round(Date.now() + this.offset);
+    const t = Math.round(Date.now() + this.offset);
+    // Never step back: a small correction holds the clock for a moment
+    // instead of making the counters run backwards.
+    if (t < this.lastNow && this.lastNow - t < 2000) return this.lastNow;
+    this.lastNow = t;
+    return t;
+  }
+
+  /**
+   * One clock reading from a timed round trip (NTP-style): sent/got are local
+   * times, received/replied the server's. Readings from the last two minutes
+   * are kept and the one with the least network delay wins, so a slow reply
+   * (a Vercel cold start) can't drag the clock around.
+   */
+  clockSample(sent, got, received, replied) {
+    if (replied == null || got - sent > 10000) return;
+    const t1 = received ?? replied;
+    const offset = (t1 - sent + (replied - got)) / 2;
+    const delay = got - sent - (replied - t1);
+    this.clock = [...this.clock.filter((c) => got - c.at < 120000).slice(-7), { offset, delay, at: got }];
+    this.offset = this.clock.reduce((a, b) => (b.delay < a.delay ? b : a)).offset;
+    this.offsetFromPing = true;
   }
 
   emit(type, detail) {
@@ -332,6 +357,7 @@ export class Client extends EventTarget {
   /** Send a timer command: shown immediately, synced now or later. */
   async command(cmd) {
     const at = this.now();
+    this.cmdSeq++;
     if (this.engine && this.snapshot && this.settings) {
       try {
         this.setLocal(this.engine.apply(this.snapshot.state, this.settings, cmd, at), []);
@@ -344,8 +370,16 @@ export class Client extends EventTarget {
       if (this.online) this.flushQueue();
       return this.snapshot;
     }
+    // Sent with the moment it was pressed, so the server switches at exactly
+    // the time shown here instead of when the request happens to arrive.
+    this.inflight++;
     try {
-      const snap = await this.fetchJson('POST', '/api/timer', cmd);
+      let snap;
+      try {
+        snap = await this.fetchJson('POST', '/api/timer', { ...cmd, at });
+      } finally {
+        this.inflight--;
+      }
       this.applyServer(snap, [], snap.server_time);
       return snap;
     } catch (e) {
@@ -477,10 +511,7 @@ export class Client extends EventTarget {
           break;
         case 'pong': {
           const rtt = Date.now() - msg.t;
-          if (rtt >= 0 && rtt < 5000) {
-            this.offset = msg.server_time - (msg.t + rtt / 2);
-            this.offsetFromPing = true;
-          }
+          if (rtt >= 0 && rtt < 5000) this.clockSample(msg.t, Date.now(), msg.server_time, msg.server_time);
           break;
         }
       }
@@ -509,13 +540,10 @@ export class Client extends EventTarget {
     this.polling = true;
     try {
       if (this.queue.length) await this.flushQueue();
+      const seq = this.cmdSeq;
       const sent = Date.now();
       const r = await this.fetchJson('GET', '/api/sync');
-      const rtt = Date.now() - sent;
-      if (rtt < 5000) {
-        this.offset = r.server_time - (sent + rtt / 2);
-        this.offsetFromPing = true;
-      }
+      this.clockSample(sent, Date.now(), r.received_at, r.server_time);
       if (this.queue.length) await this.flushQueue();
       const key = JSON.stringify(r.settings);
       if (key !== this.settingsKey) {
@@ -526,8 +554,12 @@ export class Client extends EventTarget {
       }
       if (this.dataVersion !== null && r.data_version !== this.dataVersion) this.emit('data', '*');
       this.dataVersion = r.data_version;
-      const prev = this.snapshot && !this.snapshot.local ? this.snapshot : null;
-      this.applyServer(r.snapshot, deriveEvents(prev, r.snapshot), r.server_time);
+      // A tap since this poll left (or still on its way) is newer than the
+      // poll's answer: showing it would briefly undo the tap.
+      if (seq === this.cmdSeq && !this.inflight) {
+        const prev = this.snapshot && !this.snapshot.local ? this.snapshot : null;
+        this.applyServer(r.snapshot, deriveEvents(prev, r.snapshot), r.server_time);
+      }
     } catch {}
     this.polling = false;
     this.schedulePoll();
