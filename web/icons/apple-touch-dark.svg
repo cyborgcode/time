@@ -1,12 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#131313"/><stop offset="1" stop-color="#050505"/></linearGradient>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0c0c0c"/><stop offset="1" stop-color="#040404"/></linearGradient>
     <linearGradient id="metal" gradientUnits="userSpaceOnUse" x1="0" y1="224" x2="0" y2="878"><stop offset="0" stop-color="#f8f8f8"/><stop offset="1" stop-color="#c3c3c5"/></linearGradient>
     <linearGradient id="cap" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f8f8f8"/><stop offset="1" stop-color="#c3c3c5"/></linearGradient>
     <linearGradient id="hand" gradientUnits="userSpaceOnUse" x1="0" y1="309" x2="0" y2="590.5"><stop offset="0" stop-color="#f99a0e"/><stop offset="1" stop-color="#ea7404"/></linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="-0.1" r="0.95"><stop offset="0" stop-color="#fff" stop-opacity="0.012"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+    <radialGradient id="spot" gradientUnits="userSpaceOnUse" cx="512" cy="469" r="397"><stop offset="0" stop-color="#fff" stop-opacity="0.036"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+    <linearGradient id="glint" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.1"/><stop offset=".12" stop-color="#fff" stop-opacity="0"/></linearGradient>
   </defs>
   <rect width="1024" height="1024" fill="url(#tile)"/>
+  <rect width="1024" height="1024" fill="url(#glow)"/>
+  <rect width="1024" height="64" fill="url(#glint)"/>
   <g transform="translate(512 512) scale(1.0000) translate(-512 -512)">
+    <circle cx="512" cy="551" r="274" fill="url(#spot)"/>
     <rect x="482" y="172" width="60" height="64" fill="#b9b9bb"/>
     <rect x="402" y="121" width="220" height="74" rx="27" fill="url(#cap)"/>
     <g transform="rotate(45 512 551)">

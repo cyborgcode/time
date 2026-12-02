@@ -5,10 +5,16 @@
     <linearGradient id="l-metal" gradientUnits="userSpaceOnUse" x1="0" y1="224" x2="0" y2="878"><stop offset="0" stop-color="#4a4653"/><stop offset="1" stop-color="#2c2932"/></linearGradient>
     <linearGradient id="l-cap" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a4653"/><stop offset="1" stop-color="#2c2932"/></linearGradient>
     <linearGradient id="l-hand" gradientUnits="userSpaceOnUse" x1="0" y1="309" x2="0" y2="590.5"><stop offset="0" stop-color="#f99a0e"/><stop offset="1" stop-color="#ea7404"/></linearGradient>
+    <radialGradient id="l-glow" cx="0.5" cy="-0.1" r="0.95"><stop offset="0" stop-color="#fff" stop-opacity="0.3"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+    <radialGradient id="l-spot" gradientUnits="userSpaceOnUse" cx="512" cy="469" r="397"><stop offset="0" stop-color="#fff" stop-opacity="0.22"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+    <linearGradient id="l-glint" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.55"/><stop offset=".12" stop-color="#fff" stop-opacity="0"/></linearGradient>
   </defs>
   <rect width="1024" height="1024" rx="230" fill="url(#l-tile)"/>
+  <rect width="1024" height="1024" rx="230" fill="url(#l-glow)"/>
   <rect x="2" y="2" width="1020" height="1020" rx="228" fill="none" stroke="rgba(0,0,0,0.06)" stroke-width="4"/>
-  <rect x="482" y="172" width="60" height="64" fill="#3a3641"/>
+  <rect x="3" y="3" width="1018" height="1018" rx="227" fill="none" stroke="url(#l-glint)" stroke-width="6"/>
+  <circle cx="512" cy="551" r="274" fill="url(#l-spot)"/>
+    <rect x="482" y="172" width="60" height="64" fill="#3a3641"/>
     <rect x="402" y="121" width="220" height="74" rx="27" fill="url(#l-cap)"/>
     <g transform="rotate(45 512 551)">
       <rect x="495" y="174" width="34" height="60" fill="#3a3641"/>
@@ -19,14 +25,20 @@
     <circle cx="512" cy="551" r="27.25" fill="none" stroke="url(#l-hand)" stroke-width="24.5"/>
 </svg>
   <svg class="dark" viewBox="0 0 1024 1024">  <defs>
-    <linearGradient id="d-tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#131313"/><stop offset="1" stop-color="#050505"/></linearGradient>
+    <linearGradient id="d-tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0c0c0c"/><stop offset="1" stop-color="#040404"/></linearGradient>
     <linearGradient id="d-metal" gradientUnits="userSpaceOnUse" x1="0" y1="224" x2="0" y2="878"><stop offset="0" stop-color="#f8f8f8"/><stop offset="1" stop-color="#c3c3c5"/></linearGradient>
     <linearGradient id="d-cap" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f8f8f8"/><stop offset="1" stop-color="#c3c3c5"/></linearGradient>
     <linearGradient id="d-hand" gradientUnits="userSpaceOnUse" x1="0" y1="309" x2="0" y2="590.5"><stop offset="0" stop-color="#f99a0e"/><stop offset="1" stop-color="#ea7404"/></linearGradient>
+    <radialGradient id="d-glow" cx="0.5" cy="-0.1" r="0.95"><stop offset="0" stop-color="#fff" stop-opacity="0.012"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+    <radialGradient id="d-spot" gradientUnits="userSpaceOnUse" cx="512" cy="469" r="397"><stop offset="0" stop-color="#fff" stop-opacity="0.036"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+    <linearGradient id="d-glint" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.1"/><stop offset=".12" stop-color="#fff" stop-opacity="0"/></linearGradient>
   </defs>
   <rect width="1024" height="1024" rx="230" fill="url(#d-tile)"/>
+  <rect width="1024" height="1024" rx="230" fill="url(#d-glow)"/>
   <rect x="2" y="2" width="1020" height="1020" rx="228" fill="none" stroke="rgba(255,255,255,0.07)" stroke-width="4"/>
-  <rect x="482" y="172" width="60" height="64" fill="#b9b9bb"/>
+  <rect x="3" y="3" width="1018" height="1018" rx="227" fill="none" stroke="url(#d-glint)" stroke-width="6"/>
+  <circle cx="512" cy="551" r="274" fill="url(#d-spot)"/>
+    <rect x="482" y="172" width="60" height="64" fill="#b9b9bb"/>
     <rect x="402" y="121" width="220" height="74" rx="27" fill="url(#d-cap)"/>
     <g transform="rotate(45 512 551)">
       <rect x="495" y="174" width="34" height="60" fill="#b9b9bb"/>

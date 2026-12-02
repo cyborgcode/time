@@ -26,18 +26,31 @@ BUTTON_DIST, BUTTON_SIDE = 407, 95
 
 THEMES = {
     #         tile top,  tile bottom, metal top, metal bottom, stem,     hand top,  hand bottom, edge
-    'dark':  ('#131313', '#050505', '#f8f8f8', '#c3c3c5', '#b9b9bb', '#f99a0e', '#ea7404', 'rgba(255,255,255,0.07)'),
+    'dark':  ('#0c0c0c', '#040404', '#f8f8f8', '#c3c3c5', '#b9b9bb', '#f99a0e', '#ea7404', 'rgba(255,255,255,0.07)'),
     'light': ('#e6e6ea', '#d3d3d8', '#4a4653', '#2c2932', '#3a3641', '#f99a0e', '#ea7404', 'rgba(0,0,0,0.06)'),
+}
+
+# A dim light from above (as in the original artwork): a soft glow over the
+# top of the tile, a lit spot on the upper half of the dial face, and a faint
+# glint along the tile's top edge. Values are white opacities.
+LIGHT = {
+    #          glow over the tile, spot on the dial, top-edge glint
+    'dark':  (0.012, 0.036, 0.10),
+    'light': (0.30, 0.22, 0.55),
 }
 
 
 def defs(t):
     tile_top, tile_bottom, metal_top, metal_bottom, _, hand_top, hand_bottom, _ = THEMES[t]
+    glow, spot, glint = LIGHT[t]
     return f'''<defs>
     <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{tile_top}"/><stop offset="1" stop-color="{tile_bottom}"/></linearGradient>
     <linearGradient id="metal" gradientUnits="userSpaceOnUse" x1="0" y1="{CY - R_OUT}" x2="0" y2="{CY + R_OUT}"><stop offset="0" stop-color="{metal_top}"/><stop offset="1" stop-color="{metal_bottom}"/></linearGradient>
     <linearGradient id="cap" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{metal_top}"/><stop offset="1" stop-color="{metal_bottom}"/></linearGradient>
     <linearGradient id="hand" gradientUnits="userSpaceOnUse" x1="0" y1="{HAND_TOP}" x2="0" y2="{CY + PIVOT_R}"><stop offset="0" stop-color="{hand_top}"/><stop offset="1" stop-color="{hand_bottom}"/></linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="-0.1" r="0.95"><stop offset="0" stop-color="#fff" stop-opacity="{glow}"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+    <radialGradient id="spot" gradientUnits="userSpaceOnUse" cx="{CX}" cy="{CY - R_IN * 0.3:.0f}" r="{R_IN * 1.45:.0f}"><stop offset="0" stop-color="#fff" stop-opacity="{spot}"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+    <linearGradient id="glint" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="{glint}"/><stop offset=".12" stop-color="#fff" stop-opacity="0"/></linearGradient>
   </defs>'''
 
 
@@ -46,7 +59,8 @@ def stopwatch(t):
     _, _, _, _, stem, _, _, _ = THEMES[t]
     a = math.radians(BUTTON_ANGLE)
     bx, by = CX + BUTTON_DIST * math.sin(a), CY - BUTTON_DIST * math.cos(a)
-    return f'''<rect x="{CX - 30}" y="{CY - R_OUT - 52}" width="60" height="64" fill="{stem}"/>
+    return f'''<circle cx="{CX}" cy="{CY}" r="{R_IN}" fill="url(#spot)"/>
+    <rect x="{CX - 30}" y="{CY - R_OUT - 52}" width="60" height="64" fill="{stem}"/>
     <rect x="{CX - 110}" y="{CY - R_OUT - 103}" width="220" height="74" rx="27" fill="url(#cap)"/>
     <g transform="rotate({BUTTON_ANGLE} {CX} {CY})">
       <rect x="{CX - 17}" y="{CY - BUTTON_DIST + 30}" width="34" height="{BUTTON_DIST - R_OUT - 20}" fill="{stem}"/>
@@ -80,7 +94,9 @@ def tile(t):
     return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   {defs(t)}
   <rect width="1024" height="1024" rx="230" fill="url(#tile)"/>
+  <rect width="1024" height="1024" rx="230" fill="url(#glow)"/>
   <rect x="2" y="2" width="1020" height="1020" rx="228" fill="none" stroke="{edge}" stroke-width="4"/>
+  <rect x="3" y="3" width="1018" height="1018" rx="227" fill="none" stroke="url(#glint)" stroke-width="6"/>
   {stopwatch(t)}
 </svg>
 '''
@@ -91,6 +107,8 @@ def square(t, scale=1.0):
     return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   {defs(t)}
   <rect width="1024" height="1024" fill="url(#tile)"/>
+  <rect width="1024" height="1024" fill="url(#glow)"/>
+  <rect width="1024" height="64" fill="url(#glint)"/>
   {placed(stopwatch(t), scale)}
 </svg>
 '''
