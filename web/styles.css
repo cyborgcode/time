@@ -347,11 +347,12 @@ body.prefs-mode .app-header { display: none; }
 /* ---------- break overlay ---------- */
 #overlay {
   position: fixed; inset: 0; z-index: 50; color: #fff; display: grid; place-items: center; text-align: center;
+  /* Light rises from the bottom; the top stays dark. */
   background:
-    radial-gradient(ellipse 80% 50% at 25% 15%, rgb(170 170 170 / 55%), transparent 70%),
-    radial-gradient(ellipse 60% 40% at 80% 35%, rgb(120 120 120 / 50%), transparent 70%),
-    radial-gradient(ellipse 90% 45% at 50% 90%, rgb(20 20 20 / 90%), transparent 70%),
-    linear-gradient(180deg, #5a5a5a, #2c2c2c 60%, #111);
+    radial-gradient(ellipse 80% 50% at 25% 85%, rgb(170 170 170 / 55%), transparent 70%),
+    radial-gradient(ellipse 60% 40% at 80% 65%, rgb(120 120 120 / 50%), transparent 70%),
+    radial-gradient(ellipse 90% 45% at 50% 10%, rgb(20 20 20 / 90%), transparent 70%),
+    linear-gradient(0deg, #5a5a5a, #2c2c2c 60%, #111);
   backdrop-filter: blur(40px) saturate(0) brightness(.6);
   -webkit-backdrop-filter: blur(40px) saturate(0) brightness(.6);
   animation: fadein .6s ease;
