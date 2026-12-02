@@ -1,7 +1,7 @@
 // Kairos PWA entry point: auth, header bar + routing, and the reactions to
 // timer events (sounds, vibration, break overlay, wake lock, window title).
 
-import { api, store, prefs, sound, applyTheme, timing, isInfinite, sessionTotals, deviceName } from './ctx.js';
+import { api, store, prefs, sound, applyTheme, timing, deviceName } from './ctx.js';
 import { h, clear, $, toast, icon, iconButton, popover, dialog, group, row, fmtClock, fmtHM, PHASE_TITLES } from './ui.js';
 import { renderTimer, renderCompact, tickTimer, timerMounted, askReflection } from './views/timer.js';
 import { renderStats, statsMounted, draw as drawStats } from './views/stats.js';
@@ -237,13 +237,12 @@ function updateOnline() {
 function openMenu(anchor) {
   const s = api.snapshot?.state;
   const active = s && (s.status === 'running' || s.status === 'paused');
-  const infinite = store.settings?.mode === 'infinite';
   popover(anchor, [
     'documentPictureInPicture' in window ? { label: 'Pop Out Timer', onclick: popOut } : null,
     { label: 'Compact View', accel: 'C', onclick: () => { location.hash = '#/compact'; } },
     active || s?.status === 'waiting' ? { label: 'Stop', accel: 'X', onclick: () => api.command({ action: 'stop' }) } : null,
-    !infinite && s?.session?.started_at ? { label: 'Reset Session', onclick: () => api.command({ action: 'reset' }).then(() => toast('Session reset')) } : null,
-    infinite ? null : { label: 'Start Long Break', onclick: () => api.command({ action: 'start', phase: 'long_break' }) },
+    s?.session?.started_at ? { label: 'Reset Session', onclick: () => api.command({ action: 'reset' }).then(() => toast('Session reset')) } : null,
+    { label: 'Start Long Break', onclick: () => api.command({ action: 'start', phase: 'long_break' }) },
     '-',
     { label: 'Preferences', accel: ',', onclick: () => { location.hash = '#/preferences'; } },
     { label: 'Keyboard Shortcuts', onclick: showShortcuts },
@@ -263,7 +262,7 @@ function showAbout() {
     logo(),
     h('h2', {}, 'Kairos'),
     h('p', { class: 'dim' }, `Version ${store.config?.version || ''}`),
-    h('p', {}, 'A Pomodoro, Flowtime and Infinite timer that runs in the cloud: start on your laptop, get the break reminder on your phone.'),
+    h('p', {}, 'A Pomodoro & Flowtime timer that runs in the cloud: start on your laptop, get the break reminder on your phone.'),
     h('p', { class: 'caption' }, 'Inspired by Focus Timer for GNOME. Free software (GPL-3.0-or-later).'),
     h('a', { href: 'https://github.com/cyborgcode/time', target: '_blank', rel: 'noopener' }, 'Source code')));
 }
@@ -358,44 +357,15 @@ function onState(e) {
     if (ev.type === 'session_reset' && ev.expired) toast('Session reset after inactivity');
   }
   const p = prev?.state;
-  // Infinite mode: Stop shows how the time was spent.
-  const infinite = p && p.open_ended && store.settings?.mode === 'infinite';
-  if (infinite && p.status === 'running' && s.status === 'stopped' && s.session.id !== lastSummary
-    && (s.session.focus_ms || 0) + (s.session.break_ms || 0) > 0) {
-    lastSummary = s.session.id;
-    showSummary(s.session);
-  }
   // A focus block just ended: offer the focus rating.
   if (p && p.phase === 'pomodoro' && (p.status === 'running' || p.status === 'paused') && p.block_id !== s.block_id) {
     if (statsMounted()) drawStats();
-    if (!infinite && timing(prev, api.now()).elapsed >= 5 * 60000 && document.visibilityState === 'visible') askReflection(p.block_id);
+    if (timing(prev, api.now()).elapsed >= 5 * 60000 && document.visibilityState === 'visible') askReflection(p.block_id);
   }
   tickTimer();
   syncAmbient();
   syncWakeLock();
   frame();
-}
-
-let lastSummary = null;
-
-/** "1h 12m", or "4m 05s" for short runs so a quick test isn't all zeros. */
-function fmtSpent(ms) {
-  if (ms >= 3600000) return fmtHM(ms);
-  const secs = Math.round(ms / 1000);
-  return `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, '0')}s`;
-}
-
-function showSummary(session) {
-  const active = session.focus_ms || 0;
-  const rest = session.break_ms || 0;
-  const total = active + rest;
-  const share = total ? Math.round((active / total) * 100) : 0;
-  const stat = (label, value) => h('div', {}, h('div', { class: 'label' }, label), h('div', { class: 'value' }, value));
-  dialog('Session Summary', h('div', { class: 'stack' },
-    h('div', { class: 'stat-grid summary-grid' }, stat('Active', fmtSpent(active)), stat('Break', fmtSpent(rest))),
-    h('div', { class: 'progress summary-bar' }, h('i', { style: { width: `${share}%` } })),
-    h('p', { class: 'caption center' }, `${fmtSpent(total)} in total · ${share}% active`)),
-  [{ label: 'Done', style: 'suggested', value: () => true }]);
 }
 
 function alertFinished(phase) {
@@ -424,11 +394,7 @@ function frame() {
   const t = timing(snap);
   tickTimer();
   const active = s.status === 'running' || s.status === 'paused';
-  let label = `${fmtClock(t.display)} – ${PHASE_TITLES[s.phase]}`;
-  if (isInfinite(snap)) {
-    const tot = sessionTotals(snap, t);
-    label = s.phase === 'pomodoro' ? `${fmtClock(tot.active)} – Active` : `${fmtClock(tot.rest)} – Break`;
-  }
+  const label = `${fmtClock(t.display)} – ${PHASE_TITLES[s.phase]}`;
   document.title = prefs.titleTimer && active ? `${s.status === 'paused' ? '⏸ ' : ''}${label}` : 'Kairos';
 
   // Ring locally the moment the countdown hits zero when there's no push

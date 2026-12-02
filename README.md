@@ -1,6 +1,6 @@
 # Kairos — a focus timer that lives in the cloud
 
-Kairos is a Pomodoro, Flowtime and Infinite timer for students, inspired by
+Kairos is a Pomodoro & Flowtime timer for students, inspired by
 [Focus Timer](https://github.com/focustimerhq/FocusTimer) (formerly *gnome-pomodoro*).
 The difference: **the timer runs on your server**, not on a device.
 
@@ -99,10 +99,6 @@ On Vercel nothing runs between requests, so:
   including **Start break / Skip** buttons in the notification.
 - **Flowtime mode**: focus as long as you're in the zone; the break is proportional,
   $b = \operatorname{clamp}\!\left(\tfrac{f}{r},\, b_\text{min},\, b_\text{max}\right)$ with $r = 5$ by default.
-- **Infinite mode**: press Start and it counts your active time; press Pause and it counts break
-  time instead, until you resume. Stop shows both totals and your active share,
-  $\text{active share} = \dfrac{T_\text{active}}{T_\text{active} + T_\text{break}}$.
-  On GNOME, locking the screen or walking away switches to Break, and coming back resumes.
 - **Daily goal & streaks**, plus **best focus hours** insight ("you focus best 9–11 AM").
 - **Focus rating** after each pomodoro (optional), shown in the day log.
 - **Offline-tolerant**: button presses made offline are replayed with the time they happened.

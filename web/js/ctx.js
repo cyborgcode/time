@@ -99,24 +99,9 @@ export function timing(snapshot, now = api.now()) {
   }
   elapsed = Math.max(0, elapsed);
   const remaining = Math.max(0, s.duration_ms - elapsed);
-  // Flowtime focus and both halves of Infinite mode count up.
+  // Flowtime focus counts up.
   const countUp = !!s.open_ended;
   const unit = (store.settings?.pomodoro_secs || 1500) * 1000;
   const progress = countUp ? (elapsed % unit) / unit : s.duration_ms ? elapsed / s.duration_ms : 0;
   return { elapsed, remaining, countUp, progress, display: countUp ? elapsed : s.status === 'stopped' || s.status === 'waiting' ? s.duration_ms : remaining };
-}
-
-/** Infinite mode: a stopwatch for work, and one for breaks. */
-export function isInfinite(snapshot) {
-  const s = snapshot.state;
-  return store.settings?.mode === 'infinite' ? s.open_ended || s.status === 'stopped' : !!s.open_ended && s.phase !== 'pomodoro';
-}
-
-/** Active and break time of the current session, live. */
-export function sessionTotals(snapshot, t = timing(snapshot)) {
-  const s = snapshot.state;
-  const live = s.status === 'running' || s.status === 'paused' ? t.elapsed : 0;
-  const active = (s.session.focus_ms || 0) + (s.phase === 'pomodoro' ? live : 0);
-  const rest = (s.session.break_ms || 0) + (s.phase === 'pomodoro' ? 0 : live);
-  return { active, rest, total: active + rest };
 }

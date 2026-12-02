@@ -284,33 +284,26 @@ fn settings_are_sanitized() {
 
 
 #[test]
-fn infinite_mode_counts_work_and_break_until_stopped() {
-    let s = Settings { mode: Mode::Infinite, ..settings() };
+fn leftovers_of_the_removed_infinite_mode_become_normal_blocks() {
+    // Settings saved with mode "infinite" load as Pomodoro.
+    let s: Settings = serde_json::from_value(serde_json::json!({ "mode": "infinite", "pomodoro_secs": 1500 })).unwrap();
+    assert_eq!(s.mode, Mode::Pomodoro);
+    // A running block it left behind counted up for 12 hours: it gets the
+    // normal 25 minutes and ends then.
     let mut t = TimerState::new(&s, T0);
-    assert!(t.open_ended);
     t.apply(Command::Start { phase: None }, &s, T0);
-    assert_eq!((t.status, t.phase), (Status::Running, Phase::Pomodoro));
-    // Pause = start counting break time.
-    t.apply(Command::Pause, &s, T0 + 40 * MINUTE);
-    assert_eq!((t.status, t.phase), (Status::Running, Phase::ShortBreak));
-    assert!(t.open_ended);
-    assert_eq!(t.elapsed(T0 + 47 * MINUTE), 7 * MINUTE);
-    // Toggle goes back to work, then pause again.
-    t.apply(Command::Toggle, &s, T0 + 50 * MINUTE);
-    assert_eq!(t.phase, Phase::Pomodoro);
-    t.apply(Command::Toggle, &s, T0 + 80 * MINUTE);
-    assert_eq!(t.phase, Phase::ShortBreak);
-    let ev = t.apply(Command::Stop, &s, T0 + 85 * MINUTE);
-    assert!(ev.iter().any(|e| matches!(e, Event::Stopped { .. })));
-    assert_eq!(t.status, Status::Stopped);
-    assert_eq!(t.session.focus_ms, 70 * MINUTE, "40 + 30 minutes of work");
-    assert_eq!(t.session.break_ms, 15 * MINUTE, "10 + 5 minutes of break");
-    assert_eq!(records(&ev).len(), 1);
-    // Starting again begins a fresh session.
-    t.apply(Command::Start { phase: None }, &s, T0 + 90 * MINUTE);
-    assert_eq!(t.session.focus_ms, 0);
-    // Nobody stops it: it ends itself after the safety cap.
-    let ev = t.tick(&s, T0 + 90 * MINUTE + 13 * HOUR);
-    assert!(ev.iter().any(|e| matches!(e, Event::Stopped { .. })));
-    assert_eq!(t.status, Status::Stopped);
+    t.duration_ms = 12 * HOUR;
+    t.planned_ms = 12 * HOUR;
+    t.open_ended = true;
+    t.tick(&s, T0 + MINUTE);
+    assert!(!t.open_ended);
+    assert_eq!(t.duration_ms, 25 * MINUTE);
+    let ev = t.tick(&s, T0 + 26 * MINUTE);
+    assert!(ev.iter().any(|e| matches!(e, Event::Finished { phase: Phase::Pomodoro, .. })));
+    // A stopped one shows 25:00 again instead of counting up.
+    let mut idle = TimerState::new(&s, T0);
+    idle.duration_ms = 12 * HOUR;
+    idle.open_ended = true;
+    idle.tick(&s, T0);
+    assert_eq!((idle.duration_ms, idle.open_ended), (25 * MINUTE, false));
 }

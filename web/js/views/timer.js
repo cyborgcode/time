@@ -1,6 +1,6 @@
 // Timer page and compact view, laid out like Focus Timer.
 
-import { api, store, prefs, timing, isInfinite, sessionTotals, sound } from '../ctx.js';
+import { api, store, prefs, timing, sound } from '../ctx.js';
 import { h, svg, clear, icon, fmtClock, PHASE_TITLES, dialog, toast } from '../ui.js';
 
 // Every mounted timer (main page, compact page, pop-out window).
@@ -88,36 +88,15 @@ function update(refs, force) {
   const snap = api.snapshot;
   const s = snap.state;
   const t = timing(snap);
-  const infinite = isInfinite(snap);
   refs.time.classList.toggle('paused', s.status === 'paused');
 
-  if (infinite) {
-    // Big number: the stopwatch that is running (work or break).
-    const tot = sessionTotals(snap, t);
-    const onBreak = s.phase !== 'pomodoro' && s.status !== 'stopped';
-    const shown = onBreak ? tot.rest : tot.active;
-    refs.time.textContent = fmtClock(shown);
-    if (!refs.compact) {
-      const share = tot.total ? Math.round((tot.active / tot.total) * 100) : 100;
-      refs.caption.textContent = onBreak ? `Active ${fmtClock(tot.active)}`
-        : tot.rest ? `Break ${fmtClock(tot.rest)} · ${share}% active` : '';
-    }
-    // The stroke sweeps round once a minute, like a stopwatch hand: it draws
-    // itself clockwise from 12 o'clock, then its tail follows it round.
-    const laps = s.status === 'stopped' ? null : shown / LAP_MS;
-    setStroke(refs, laps, `${s.status === 'stopped' ? 'stopped' : s.phase}`);
-  } else {
-    // The dark arc shows the time that is left; it starts full at 12 o'clock.
-    refs.time.textContent = fmtClock(t.display);
-    const left = s.status === 'stopped' ? 1 : 1 - t.progress;
-    if (refs.compact) refs.progress.style.width = `${(s.status === 'stopped' ? 0 : t.progress) * 100}%`;
-    else {
-      refs.bar.classList.remove('lap');
-      setRing(refs, C * (1 - Math.max(0, Math.min(1, left))), 'countdown', false);
-    }
-  }
+  // The dark arc shows the time that is left; it starts full at 12 o'clock.
+  refs.time.textContent = fmtClock(t.display);
+  const left = s.status === 'stopped' ? 1 : 1 - t.progress;
+  if (refs.compact) refs.progress.style.width = `${(s.status === 'stopped' ? 0 : t.progress) * 100}%`;
+  else setRing(refs, C * (1 - Math.max(0, Math.min(1, left))));
 
-  const key = `${infinite}|${s.status}|${s.phase}|${s.version}|${snap.cycles}|${s.open_ended}`;
+  const key = `${s.status}|${s.phase}|${s.version}|${snap.cycles}|${s.open_ended}`;
   if (!force && key === refs.key) {
     if (!refs.compact) updateBars(refs, snap, t);
     return;
@@ -130,7 +109,6 @@ function renderStatic(refs, snap, t) {
   const s = snap.state;
   document.body.dataset.phase = s.phase;
   document.body.dataset.status = s.status;
-  if (isInfinite(snap)) return renderInfinite(refs, snap);
   const flow = s.open_ended && s.phase === 'pomodoro';
   refs.title.textContent = flow ? 'Flow' : PHASE_TITLES[s.phase];
 
@@ -183,74 +161,16 @@ function setHint(refs, keys) {
   clear(refs.hint, keys.map(([key, label]) => h('span', {}, h('kbd', {}, key), label)));
 }
 
-const LAP_MS = 60000;
-
-/**
- * Infinite mode's stopwatch stroke. With the ring's dash pattern (one ring
- * drawn, one ring of gap), an offset of C·(1 − laps) draws the arc during even
- * laps and erases it from the tail during odd ones, so it only ever moves
- * clockwise. `laps` null: stopped, full ring.
- */
-function setStroke(refs, laps, segment) {
-  // Jumps (switching work ⇄ break, coming back to the app) are set at once
-  // instead of spinning through every lap in between.
-  const jump = segment !== refs.segment || laps == null || refs.laps == null || laps < refs.laps || laps - refs.laps > 0.25;
-  refs.laps = laps;
-  if (refs.compact) {
-    const lap = laps == null ? 0 : Math.floor(laps);
-    const p = laps == null ? 0 : laps - lap;
-    const erasing = lap % 2 === 1;
-    const bar = refs.progress;
-    const wrap = refs.erasing && !erasing; // erased → starts drawing again
-    refs.erasing = erasing;
-    refs.segment = segment;
-    if (jump || wrap) bar.style.transition = 'none';
-    bar.style.marginLeft = `${erasing ? p * 100 : 0}%`;
-    bar.style.width = `${(erasing ? 1 - p : p) * 100}%`;
-    if (jump || wrap) {
-      getComputedStyle(bar).width; // apply without animating
-      bar.style.transition = '';
-    }
-    return;
-  }
-  refs.bar.classList.add('lap'); // keeps up with the digits
-  setRing(refs, laps == null ? 0 : C * (1 - laps), segment, jump);
-}
-
-function setRing(refs, offset, segment, jump) {
-  const instant = jump || segment !== refs.segment;
-  refs.segment = segment;
+/** Move the ring; the first time it's drawn it appears at once instead of sweeping in. */
+function setRing(refs, offset) {
+  const instant = !refs.ringShown;
+  refs.ringShown = true;
   if (instant) refs.bar.style.transition = 'none';
   refs.bar.setAttribute('stroke-dashoffset', String(offset));
   if (instant) {
     getComputedStyle(refs.bar).strokeDashoffset; // apply without animating
     refs.bar.style.transition = '';
   }
-}
-
-/** Infinite mode: one button switches between work and break, Stop ends it. */
-function renderInfinite(refs, snap) {
-  const s = snap.state;
-  const tot = sessionTotals(snap);
-  const onBreak = s.phase !== 'pomodoro';
-  refs.title.textContent = s.status === 'stopped' ? (tot.total ? 'Last Session' : 'Infinite')
-    : s.status === 'paused' ? 'Paused' : onBreak ? 'Break' : 'Active';
-
-  const [mainIcon, mainTitle] = s.status === 'stopped' ? ['play', 'Start']
-    : s.status === 'paused' ? ['play', 'Resume']
-      : onBreak ? ['play', 'Back to Work'] : ['pause', 'Take a Break'];
-  const main = h('button', { class: refs.compact ? 'icon' : 'main', title: mainTitle, 'aria-label': mainTitle, onclick: cmd('toggle') }, icon(mainIcon, refs.compact ? '' : 'lg'));
-  const stop = h('button', {
-    class: refs.compact ? 'icon' : 'side', title: 'Stop and Show Summary', 'aria-label': 'Stop', disabled: s.status === 'stopped',
-    onclick: cmd('stop'),
-  }, icon('stop', refs.compact ? '' : 'lg'));
-  // An invisible twin of the Stop button keeps Start in the middle.
-  const spacer = h('button', { class: refs.compact ? 'icon' : 'side', tabindex: -1, 'aria-hidden': 'true', style: { visibility: 'hidden' } }, icon('stop', refs.compact ? '' : 'lg'));
-  clear(refs.controls, refs.compact ? null : spacer, main, stop);
-  if (refs.compact) return;
-  setHint(refs, [['Space', s.status === 'stopped' ? 'Start' : onBreak ? 'Back to work' : 'Take a break'], ['X', 'Stop'], ['C', 'Compact']]);
-  refs.bars.hidden = true;
-  clear(refs.bars);
 }
 
 /** After a pomodoro: optional focus rating (Preferences → Timer). */

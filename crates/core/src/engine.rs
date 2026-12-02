@@ -15,8 +15,6 @@ const MAX_SCORE: f64 = 2.0;
 /// Safety net if a server was offline for days with auto-start on.
 const MAX_CATCH_UP: usize = 64;
 const MAX_DURATION: i64 = 8 * HOUR;
-/// An Infinite-mode block that nobody stops ends after this long.
-const INFINITE_CAP: i64 = 12 * HOUR;
 
 /// How many pomodoros a focus block is worth toward the long break.
 ///
@@ -124,30 +122,6 @@ impl TimerState {
         let before = self.clone();
 
         match cmd {
-            Command::Toggle if settings.mode == Mode::Infinite && self.status == Status::Running => {
-                let cmd = if self.phase == Phase::Pomodoro { Command::Pause } else { Command::Resume };
-                let mut more = self.apply(cmd, settings, now);
-                events.append(&mut more);
-                return events;
-            }
-            Command::Pause | Command::Resume | Command::Skip
-                if settings.mode == Mode::Infinite && self.status == Status::Running && self.open_ended =>
-            {
-                // Infinite: "pause" starts counting break time, "resume" goes back to work.
-                let to_break = self.phase == Phase::Pomodoro;
-                let wanted = match cmd {
-                    Command::Pause => to_break,
-                    Command::Resume => !to_break,
-                    _ => true,
-                };
-                if wanted {
-                    let next = if to_break { Phase::ShortBreak } else { Phase::Pomodoro };
-                    self.close_block(settings, now, EndReason::Switched, &mut events);
-                    self.prepare(next, settings, Status::Stopped, now);
-                    self.start_block(now, false, &mut events);
-                    events.push(if to_break { Event::Paused { phase: Phase::Pomodoro } } else { Event::Resumed { phase: Phase::Pomodoro } });
-                }
-            }
             Command::Toggle => {
                 let cmd = match self.status {
                     Status::Running => Command::Pause,
@@ -245,12 +219,6 @@ impl TimerState {
 
     fn cmd_start(&mut self, phase: Option<Phase>, settings: &Settings, now: i64, events: &mut Vec<Event>) {
         match self.status {
-            Status::Stopped if settings.mode == Mode::Infinite => {
-                // Every Infinite run is its own session, so its totals start at zero.
-                self.session = Session::new();
-                self.prepare(Phase::Pomodoro, settings, Status::Stopped, now);
-                self.start_block(now, false, events);
-            }
             Status::Stopped | Status::Waiting => {
                 let target = phase.unwrap_or(self.phase);
                 // Keep a computed duration (Flowtime break, user extension) when
@@ -323,6 +291,15 @@ impl TimerState {
         let mut events = Vec::new();
         let before_version = self.clone();
 
+        // A block saved by the removed Infinite mode counts up for 12 hours
+        // (work or break): give it its normal length for the current mode.
+        let (length, open_ended) = block_length(self.phase, settings);
+        if self.open_ended && !open_ended {
+            self.duration_ms = length;
+            self.planned_ms = length;
+            self.open_ended = false;
+        }
+
         for _ in 0..MAX_CATCH_UP {
             let Some(end) = self.end_at() else { break };
             if end > now {
@@ -361,12 +338,6 @@ impl TimerState {
 
     fn finish_block(&mut self, settings: &Settings, end: i64, events: &mut Vec<Event>) {
         let phase = self.phase;
-        if settings.mode == Mode::Infinite && self.open_ended {
-            self.close_block(settings, end, EndReason::Finished, events);
-            self.prepare(Phase::Pomodoro, settings, Status::Stopped, end);
-            events.push(Event::Stopped { phase });
-            return;
-        }
         let was_open_ended = self.open_ended;
         let focus = self.elapsed(end);
         let record = self.close_block(settings, end, EndReason::Finished, events);
@@ -459,8 +430,6 @@ impl TimerState {
         };
         let intended_ms = if self.open_ended && self.phase == Phase::Pomodoro {
             settings.duration_ms(Phase::Pomodoro)
-        } else if self.open_ended {
-            focus_ms.max(1) // a counted-up break is complete by definition
         } else {
             // States saved before `planned_ms` existed fall back to the settings.
             let planned = if self.planned_ms > 0 { self.planned_ms } else { settings.duration_ms(self.phase) };
@@ -479,11 +448,6 @@ impl TimerState {
             }
         };
 
-        if self.phase == Phase::Pomodoro {
-            self.session.focus_ms += focus_ms;
-        } else {
-            self.session.break_ms += focus_ms;
-        }
         if self.phase == Phase::Pomodoro {
             self.session.score += score;
             if completed {
@@ -535,10 +499,6 @@ impl TimerState {
 
 /// Default length of a block and whether it counts up (Flowtime focus).
 fn block_length(phase: Phase, settings: &Settings) -> (i64, bool) {
-    if settings.mode == Mode::Infinite {
-        // Both work and break count up; the cap is only a safety net.
-        return (INFINITE_CAP, true);
-    }
     if phase == Phase::Pomodoro && settings.mode == Mode::Flowtime {
         (settings.flow_max_focus_secs as i64 * SECOND, true)
     } else {

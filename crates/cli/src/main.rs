@@ -216,7 +216,7 @@ impl Names {
 fn render(snap: &Snapshot, offset: i64, format: &str, names: &Names) -> String {
     let s = &snap.state;
     let now = now_ms() + offset;
-    let count_up = s.open_ended; // Flowtime focus, Infinite work and breaks
+    let count_up = s.open_ended; // Flowtime focus counts up
     let time = match s.status {
         Status::Stopped | Status::Waiting if !count_up => clock(s.duration_ms),
         _ if count_up => clock(s.elapsed(now)),

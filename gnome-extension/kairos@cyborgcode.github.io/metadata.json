@@ -1,7 +1,7 @@
 {
   "uuid": "kairos@cyborgcode.github.io",
   "name": "Kairos Focus Timer",
-  "description": "Cloud-synced Pomodoro, Flowtime and Infinite timer in your top bar. The timer runs on your Kairos server, so it keeps going on your phone when you close the laptop.\n\nPanel countdown, break overlay, notifications with actions, Do Not Disturb during focus, pause on lock / idle, start on activity and keyboard shortcuts.",
+  "description": "Cloud-synced Pomodoro & Flowtime timer in your top bar. The timer runs on your Kairos server, so it keeps going on your phone when you close the laptop.\n\nPanel countdown, break overlay, notifications with actions, Do Not Disturb during focus, pause on lock / idle, start on activity and keyboard shortcuts.",
   "shell-version": ["46", "47", "48", "49", "50"],
   "session-modes": ["user", "unlock-dialog"],
   "settings-schema": "org.gnome.shell.extensions.kairos",

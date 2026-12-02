@@ -10,7 +10,7 @@ import Clutter from 'gi://Clutter';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {timing, formatClock, formatDuration, isInfinite, sessionTotals} from './client.js';
+import {timing, formatClock, formatDuration} from './client.js';
 
 const TITLES = {pomodoro: 'Pomodoro', short_break: 'Short Break', long_break: 'Long Break'};
 
@@ -64,8 +64,7 @@ class KairosIndicator extends PanelMenu.Button {
         const controls = new St.BoxLayout({style_class: 'kairos-card-controls', x_align: Clutter.ActorAlign.CENTER});
         this._rewindBtn = this._iconButton(this._ext.icon('kairos-rewind-symbolic'), 'Rewind 1 minute', () => this._ext.command({action: 'rewind', ms: 60000}));
         this._mainBtn = this._iconButton(Gio.ThemedIcon.new('media-playback-start-symbolic'), 'Start', () => this._toggle());
-        // Skip, or Stop in Infinite mode.
-        this._skipBtn = this._iconButton(Gio.ThemedIcon.new('media-skip-forward-symbolic'), 'Skip', () => this._ext.command({action: this._infinite ? 'stop' : 'skip'}));
+        this._skipBtn = this._iconButton(Gio.ThemedIcon.new('media-skip-forward-symbolic'), 'Skip', () => this._ext.command({action: 'skip'}));
         controls.add_child(this._rewindBtn);
         controls.add_child(this._mainBtn);
         controls.add_child(this._skipBtn);
@@ -160,11 +159,7 @@ class KairosIndicator extends PanelMenu.Button {
         const s = snap.state;
         const t = timing(snap, this._client.now());
         const active = s.status === 'running' || s.status === 'paused';
-        const infinite = isInfinite(snap, this._client.settings);
-        this._infinite = infinite;
-        const totals = infinite ? sessionTotals(snap, t) : null;
-        const onBreak = s.phase !== 'pomodoro' && s.status !== 'stopped';
-        const text = formatClock(infinite ? (onBreak ? totals.rest : totals.active) : t.display);
+        const text = formatClock(t.display);
         this._label.text = s.status === 'paused' ? `${text}` : text;
         this._label.visible = type !== 'icon' && !(this._settings.get_boolean('hide-when-stopped') && s.status === 'stopped');
         this._label.opacity = s.status === 'paused' ? 140 : 255;
@@ -173,58 +168,34 @@ class KairosIndicator extends PanelMenu.Button {
 
         this._title.text = s.open_ended && s.phase === 'pomodoro' ? 'Flow' : TITLES[s.phase];
         this._time.text = text;
-        let caption = {
+        const caption = {
             stopped: '',
             running: '',
             paused: 'Paused',
             waiting: s.phase === 'pomodoro' ? 'Break is over' : 'Pomodoro is over',
         }[s.status];
-        if (infinite) {
-            this._title.text = s.status === 'stopped' ? (totals.total ? 'Last Session' : 'Infinite')
-                : s.status === 'paused' ? 'Paused' : onBreak ? 'Break' : 'Active';
-            caption = onBreak ? `Active ${formatClock(totals.active)}` : totals.rest ? `Break ${formatClock(totals.rest)}` : '';
-        }
         const pending = this._client.pending ? ` · ${this._client.pending} to sync` : '';
         this._subtitle.text = this._client.online ? caption : `${caption ? `${caption} · ` : ''}Offline${pending}`;
         this._subtitle.visible = this._subtitle.text !== '';
 
-        const pausing = s.status === 'running' && !(infinite && onBreak);
+        const pausing = s.status === 'running';
         const icon = pausing ? 'media-playback-pause-symbolic' : 'media-playback-start-symbolic';
         this._mainBtn.child.gicon = Gio.ThemedIcon.new(icon);
-        this._mainBtn.accessible_name = infinite ? (pausing ? 'Take a Break' : onBreak ? 'Back to Work' : 'Start') : pausing ? 'Pause' : 'Start';
-        this._skipBtn.child.gicon = Gio.ThemedIcon.new(infinite ? 'media-playback-stop-symbolic' : 'media-skip-forward-symbolic');
-        this._skipBtn.accessible_name = infinite ? 'Stop' : 'Skip';
-        this._rewindBtn.visible = !infinite;
-        this._startMenu.visible = !infinite;
+        this._mainBtn.accessible_name = pausing ? 'Pause' : 'Start';
         this._rewindBtn.reactive = s.status === 'running';
         this._rewindBtn.opacity = s.status === 'running' ? 255 : 100;
         this._skipBtn.reactive = s.status !== 'stopped';
         this._skipBtn.opacity = s.status !== 'stopped' ? 255 : 100;
         this._stopItem.visible = active || s.status === 'waiting';
-        this._resetItem.visible = !infinite && !!s.session?.started_at;
+        this._resetItem.visible = !!s.session?.started_at;
 
         const cycles = snap.cycles;
         const done = Math.min(cycles, Math.floor(s.session.score));
         this._statusItem.label.text = cycles ? `Pomodoro ${Math.min(done + (s.phase === 'pomodoro' && active ? 1 : 0), cycles) || 1} of ${cycles} · ${s.session.pomodoros} done this session` : `${s.session.pomodoros} done this session`;
-        this._statusItem.visible = !infinite && (s.status !== 'stopped' || s.session.pomodoros > 0);
+        this._statusItem.visible = s.status !== 'stopped' || s.session.pomodoros > 0;
 
-        this._from = 0; // where the arc / bar starts (0 = 12 o'clock / left edge)
-        if (infinite && s.status !== 'stopped') {
-            // A stopwatch stroke, once round a minute: it draws itself
-            // clockwise, then its tail follows it round.
-            const laps = (onBreak ? totals.rest : totals.active) / 60000;
-            const lap = Math.floor(laps);
-            const p = laps - lap;
-            this._from = lap % 2 ? p : 0;
-            this._left = lap % 2 ? 1 : p;
-            this._progress = this._left;
-        } else if (infinite) {
-            this._progress = 0;
-            this._left = 1;
-        } else {
-            this._progress = s.status === 'stopped' ? 0 : t.progress;
-            this._left = s.status === 'stopped' ? 1 : 1 - t.progress;
-        }
+        this._progress = s.status === 'stopped' ? 0 : t.progress;
+        this._left = s.status === 'stopped' ? 1 : 1 - t.progress;
         this._paused = s.status === 'paused';
         this._ring.queue_repaint();
         this._bar.queue_repaint();
@@ -264,11 +235,10 @@ class KairosIndicator extends PanelMenu.Button {
         cr.setSourceRGBA(...rgba(fg, 0.3));
         cr.arc(w / 2, h / 2, r, 0, 2 * Math.PI);
         cr.stroke();
-        const from = this._from ?? 0;
         const left = this._left ?? 1;
-        if (this._client.snapshot && left > from) {
+        if (this._client.snapshot && left > 0) {
             cr.setSourceRGBA(...rgba(fg));
-            cr.arc(w / 2, h / 2, r, -Math.PI / 2 + 2 * Math.PI * from, -Math.PI / 2 + 2 * Math.PI * Math.min(1, left));
+            cr.arc(w / 2, h / 2, r, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * Math.min(1, left));
             cr.stroke();
         }
         if (this._paused) {
@@ -296,14 +266,10 @@ class KairosIndicator extends PanelMenu.Button {
         rounded(w);
         cr.fill();
         const p = this._progress ?? 0;
-        const from = this._from ?? 0;
-        if (p > from) {
+        if (p > 0) {
             cr.setSourceRGBA(...rgba(fg));
-            cr.save();
-            cr.translate(Math.min(w - h, w * from), 0);
-            rounded(Math.max(h, w * (Math.min(1, p) - from)));
+            rounded(Math.max(h, w * Math.min(1, p)));
             cr.fill();
-            cr.restore();
         }
         cr.$dispose();
     }

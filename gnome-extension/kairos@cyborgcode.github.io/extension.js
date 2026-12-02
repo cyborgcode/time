@@ -14,7 +14,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-import {KairosClient, timing, formatDuration, sessionTotals} from './client.js';
+import {KairosClient, timing, formatDuration} from './client.js';
 import {KairosIndicator} from './indicator.js';
 import {BreakOverlay} from './overlay.js';
 
@@ -127,12 +127,7 @@ export default class KairosExtension extends Extension {
     }
 
     toggle() {
-        // The engine knows what Toggle means in each mode (Infinite: work ⇄ break).
         this.command({action: 'toggle'});
-    }
-
-    _isInfinite() {
-        return this.client.settings?.mode === 'infinite';
     }
 
     openWebApp(hash = '#/timer') {
@@ -157,8 +152,7 @@ export default class KairosExtension extends Extension {
         this._syncIdle();
 
         // Break overlay: open when a break starts; close when it ends.
-        // (Infinite-mode breaks are yours to end: no overlay.)
-        const breakRunning = s.phase !== 'pomodoro' && s.status === 'running' && !s.open_ended;
+        const breakRunning = s.phase !== 'pomodoro' && s.status === 'running';
         const breakStarted = events.some(e => e.type === 'started' && e.phase !== 'pomodoro');
         if (!breakRunning || this._locked) {
             this._overlay.close();
@@ -173,19 +167,6 @@ export default class KairosExtension extends Extension {
                 this._playSound(ev.phase === 'pomodoro' ? 'focus-end-sound' : 'break-end-sound');
         }
         this._notifyEvents(snap, events);
-
-        // Infinite mode: Stop sums up the session.
-        const p = prev?.state;
-        if (p && p.open_ended && p.status === 'running' && s.status === 'stopped' && this._isInfinite()) {
-            const totals = sessionTotals(snap, timing(snap, this.client.now()));
-            if (totals.total > 0 && this._settings.get_boolean('notifications')) {
-                this._notify('Session finished', `Active ${formatDuration(totals.active)} · Break ${formatDuration(totals.rest)}`,
-                    [['Start Again', () => this.command({action: 'start'})]]);
-            }
-        }
-        // Back at work by hand: forget that we started the break for you.
-        if (s.phase === 'pomodoro' || s.status !== 'running')
-            this._awayBreak = null;
 
         // A pause we didn't make cancels our auto-resume plans.
         if (s.status !== 'paused' || (this._pausedByIdle && this._pausedByIdle !== s.block_id))
@@ -319,16 +300,9 @@ export default class KairosExtension extends Extension {
         if (locked) {
             this._overlay.close();
             if (s && s.phase === 'pomodoro' && s.status === 'running' && this._settings.get_boolean('pause-on-lock')) {
-                // Infinite mode: a locked screen is break time.
-                if (this._isInfinite() && s.open_ended)
-                    this._awayBreak = 'lock';
-                else
-                    this._pausedByLock = s.block_id;
+                this._pausedByLock = s.block_id;
                 this.command({action: 'pause'});
             }
-        } else if (s && this._awayBreak === 'lock' && isInfiniteBreak(s)) {
-            this._awayBreak = null;
-            this.command({action: 'resume'});
         } else if (s && this._pausedByLock === s.block_id && s.status === 'paused') {
             this._pausedByLock = null;
             this.command({action: 'resume'});
@@ -352,7 +326,7 @@ export default class KairosExtension extends Extension {
         }
 
         const waitingForFocus = s && s.status === 'waiting' && s.phase === 'pomodoro' && this._settings.get_boolean('start-on-activity');
-        const comingBack = s && ((s.status === 'paused' && this._pausedByIdle === s.block_id) || (this._awayBreak === 'idle' && isInfiniteBreak(s)));
+        const comingBack = s && s.status === 'paused' && this._pausedByIdle === s.block_id;
         const purpose = comingBack ? 'resume' : waitingForFocus ? 'start' : null;
         if (purpose !== this._activeWatchPurpose) {
             if (this._activeWatch) {
@@ -376,10 +350,7 @@ export default class KairosExtension extends Extension {
         const s = this.client.snapshot?.state;
         if (!s || s.phase !== 'pomodoro' || s.status !== 'running')
             return;
-        if (this._isInfinite() && s.open_ended)
-            this._awayBreak = 'idle'; // the break starts when you left
-        else
-            this._pausedByIdle = s.block_id;
+        this._pausedByIdle = s.block_id;
         // Pause as of when you left: the idle minutes don't count as focus.
         this.command({action: 'pause', at: this.client.now() - ms});
     }
@@ -388,12 +359,7 @@ export default class KairosExtension extends Extension {
         const s = this.client.snapshot?.state;
         if (!s)
             return;
-        if (purpose === 'resume' && this._awayBreak === 'idle' && isInfiniteBreak(s)) {
-            this._awayBreak = null;
-            const away = s.started_at ? this.client.now() - s.started_at : 0;
-            this.command({action: 'resume'});
-            this._notify('Welcome back', `Back to work. ${formatDuration(away)} away counted as break.`, [], {transient: true});
-        } else if (purpose === 'resume' && s.status === 'paused' && this._pausedByIdle === s.block_id) {
+        if (purpose === 'resume' && s.status === 'paused' && this._pausedByIdle === s.block_id) {
             const away = s.paused_at ? this.client.now() - s.paused_at : 0;
             this._pausedByIdle = null;
             this.command({action: 'resume'});
@@ -416,7 +382,3 @@ export default class KairosExtension extends Extension {
 
 // Re-exported for the preferences window and tests.
 export {timing};
-
-function isInfiniteBreak(s) {
-    return !!s.open_ended && s.phase !== 'pomodoro' && s.status === 'running';
-}

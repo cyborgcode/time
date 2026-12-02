@@ -80,19 +80,17 @@ function timerPage(s) {
   const session = cycles * pom + (cycles - 1) * short + long;
   const breaks = (cycles - 1) * short + long;
   const flow = s.mode === 'flowtime';
-  const infinite = s.mode === 'infinite';
   const modeHelp = {
     pomodoro: 'Fixed focus blocks followed by breaks.',
     flowtime: 'Focus as long as you flow. The break is proportional to the focus time.',
-    infinite: 'Start counts your active time. Pause counts break time until you resume. Stop shows both.',
   };
   return [
     group('Mode', [
-      comboRow('Timer', s.mode, { pomodoro: 'Pomodoro', flowtime: 'Flowtime', infinite: 'Infinite' }, (v) => save({ mode: v }), {
+      comboRow('Timer', s.mode, { pomodoro: 'Pomodoro', flowtime: 'Flowtime' }, (v) => save({ mode: v }), {
         subtitle: modeHelp[s.mode] || modeHelp.pomodoro,
       }),
     ]),
-    infinite ? null : flow
+    flow
       ? group('Flowtime', [
         sliderRow('Break Length', s.flow_break_ratio, { min: 2, max: 10, step: 0.5, format: (v) => `1 minute per ${v} minutes of focus`, onchange: (v) => save({ flow_break_ratio: v }) }),
         sliderRow('Shortest Break', s.flow_min_break_secs / 60, { min: 1, max: 30, format: minutes, onchange: (v) => save({ flow_min_break_secs: v * 60 }) }),
@@ -110,7 +108,7 @@ function timerPage(s) {
           h('div', {}, h('b', {}, `${Math.round((breaks / session) * 100)}%`), ' of the time will be allocated for breaks.'),
         ],
       }),
-    infinite ? null : group('Behavior', [
+    group('Behavior', [
       switchRow('Confirm Starting a Break', !s.auto_start_breaks, (v) => save({ auto_start_breaks: !v })),
       switchRow('Confirm Starting a Pomodoro', !s.auto_start_pomodoros, (v) => save({ auto_start_pomodoros: !v })),
       switchRow('Rate Your Focus After Each Pomodoro', prefs.reflect, (v) => { prefs.reflect = v; savePrefs(); }, { subtitle: 'A quick 1–5 rating and a note, shown in your stats' }),

@@ -64,13 +64,13 @@ pub enum Status {
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
-    /// Classic fixed-length focus blocks.
+    /// Classic fixed-length focus blocks. (Settings saved with the removed
+    /// "infinite" mode load as this.)
     #[default]
+    #[serde(alias = "infinite")]
     Pomodoro,
     /// Open-ended focus (counts up); the break is proportional to the focus time.
     Flowtime,
-    /// Count up while working; pausing counts break time; stop shows both.
-    Infinite,
 }
 
 /// Settings that are synced across every device of a user.
@@ -174,16 +174,11 @@ pub struct Session {
     /// Completed focus blocks in this session.
     pub pomodoros: u32,
     pub started_at: Option<i64>,
-    /// Totals of finished blocks in this session (Infinite mode shows them on stop).
-    #[serde(default)]
-    pub focus_ms: i64,
-    #[serde(default)]
-    pub break_ms: i64,
 }
 
 impl Session {
     pub fn new() -> Session {
-        Session { id: crate::new_id(), score: 0.0, pomodoros: 0, started_at: None, focus_ms: 0, break_ms: 0 }
+        Session { id: crate::new_id(), score: 0.0, pomodoros: 0, started_at: None }
     }
 
     pub fn has_progress(&self) -> bool {
