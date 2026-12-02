@@ -1,25 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0c0c0c"/><stop offset="1" stop-color="#040404"/></linearGradient>
-    <linearGradient id="metal" gradientUnits="userSpaceOnUse" x1="0" y1="224" x2="0" y2="878"><stop offset="0" stop-color="#f8f8f8"/><stop offset="1" stop-color="#c3c3c5"/></linearGradient>
-    <linearGradient id="cap" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f8f8f8"/><stop offset="1" stop-color="#c3c3c5"/></linearGradient>
-    <linearGradient id="hand" gradientUnits="userSpaceOnUse" x1="0" y1="309" x2="0" y2="590.5"><stop offset="0" stop-color="#f99a0e"/><stop offset="1" stop-color="#ea7404"/></linearGradient>
-    <radialGradient id="glow" cx="0.5" cy="-0.1" r="0.95"><stop offset="0" stop-color="#fff" stop-opacity="0.012"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
-    <radialGradient id="spot" gradientUnits="userSpaceOnUse" cx="512" cy="469" r="397"><stop offset="0" stop-color="#fff" stop-opacity="0.036"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
-    <linearGradient id="glint" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.1"/><stop offset=".12" stop-color="#fff" stop-opacity="0"/></linearGradient>
-  </defs>
-  <rect width="1024" height="1024" rx="230" fill="url(#tile)"/>
-  <rect width="1024" height="1024" rx="230" fill="url(#glow)"/>
-  <rect x="2" y="2" width="1020" height="1020" rx="228" fill="none" stroke="rgba(255,255,255,0.07)" stroke-width="4"/>
-  <rect x="3" y="3" width="1018" height="1018" rx="227" fill="none" stroke="url(#glint)" stroke-width="6"/>
-  <circle cx="512" cy="551" r="274" fill="url(#spot)"/>
-    <rect x="482" y="172" width="60" height="64" fill="#b9b9bb"/>
-    <rect x="402" y="121" width="220" height="74" rx="27" fill="url(#cap)"/>
-    <g transform="rotate(45 512 551)">
-      <rect x="495" y="174" width="34" height="60" fill="#b9b9bb"/>
-    </g>
-    <rect x="752.3" y="215.7" width="95" height="95" rx="17" fill="url(#cap)" transform="rotate(45 799.8 263.2)"/>
-    <circle cx="512" cy="551" r="300.5" fill="none" stroke="url(#metal)" stroke-width="53"/>
-    <path d="M512 325.5 V515.5" stroke="url(#hand)" stroke-width="33" stroke-linecap="round"/>
-    <circle cx="512" cy="551" r="27.25" fill="none" stroke="url(#hand)" stroke-width="24.5"/>
+  <rect width="1024" height="1024" rx="230" fill="#000000"/>
+  <rect x="2" y="2" width="1020" height="1020" rx="228" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="4"/>
+  <g transform="translate(512 512) scale(0.85333) translate(-600 -600)"><g transform="translate(0 1200) scale(0.1 -0.1)"><path fill="#ffffff" d="M4076 10159 c-200 -26 -415 -149 -546 -312 -59 -74 -143 -238 -164 -322 -31 -125 -38 -238 -27 -434 39 -651 225 -1227 566 -1756 158 -245 291 -400 680 -795 325 -329 344 -354 367 -478 9 -47 9 -77 0 -124 -23 -124 -43 -149 -361 -473 -163 -165 -335 -345 -382 -400 -462 -538 -747 -1173 -843 -1880 -21 -155 -38 -457 -31 -540 35 -388 278 -681 654 -788 76 -22 76 -22 1946 -25 1304 -2 1899 0 1965 8 415 47 726 375 765 805 7 83 -10 385 -31 540 -95 706 -380 1341 -843 1880 -47 55 -217 233 -377 395 -160 162 -302 315 -317 340 -78 135 -70 307 21 431 17 22 158 170 314 328 293 295 422 438 537 595 315 429 527 912 630 1436 50 257 79 634 61 798 -23 206 -106 377 -255 527 -139 139 -305 221 -495 244 -105 14 -3732 13 -3834 0z m2054 -5659 c49 -21 125 -93 694 -659 435 -434 644 -649 657 -676 41 -88 10 -222 -64 -280 -76 -57 -18 -55 -1417 -55 -1399 0 -1341 -2 -1417 55 -74 58 -105 192 -64 280 23 49 1268 1294 1321 1321 98 49 193 54 290 14z"/></g></g>
 </svg>

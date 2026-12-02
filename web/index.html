@@ -21,10 +21,10 @@
       var theme = 'system';
       try { theme = JSON.parse(localStorage.getItem('kairos.prefs') || '{}').theme || 'system'; } catch (e) {}
       var dark = theme === 'dark' || (theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
-      document.write('<link rel="apple-touch-icon" href="/icons/apple-touch-icon' + (dark ? '-dark' : '') + '.png?v=11">');
+      document.write('<link rel="apple-touch-icon" href="/icons/apple-touch-icon' + (dark ? '-dark' : '') + '.png?v=12">');
     })();
   </script>
-  <noscript><link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=11"></noscript>
+  <noscript><link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=12"></noscript>
   <script>
     // iPhone home-screen apps can report a CSS viewport taller than the area
     // they really get (by the status bar), which let the page scroll under the
