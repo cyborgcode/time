@@ -178,7 +178,8 @@ body.prefs-mode #view { overflow: hidden; padding-bottom: 0; }
 
 /* ---------- timer ---------- */
 .timer-page { display: flex; flex-direction: column; min-height: 100%; padding-bottom: 12px; }
-.timer-title { font-size: 26px; font-weight: 800; padding-left: 10px; }
+/* Left-aligned in the same place as the Stats title, on every layout. */
+.timer-title { font-size: 26px; font-weight: 800; }
 /* The ring and its buttons fill the space under the title, centred; the ring
    grows to the width it has, and shrinks on short screens so nothing scrolls. */
 .timer-stage { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 16px 0 8px; }
@@ -463,9 +464,9 @@ dialog.adw-dialog.closing::backdrop { animation: fadeout .1s ease forwards; }
 [data-layout="desktop"] button, [data-layout="desktop"] .headerbar { -webkit-user-select: none; user-select: none; }
 
 /* Timer: a big dial that fits the window, centred, with the shortcuts below. */
-[data-layout="desktop"] .timer-page { max-width: 760px; justify-content: center; padding: 20px 24px 36px; }
-[data-layout="desktop"] .timer-stage { flex: none; padding: 0; }
-[data-layout="desktop"] .timer-title { text-align: center; padding-left: 0; font-size: 30px; }
+[data-layout="desktop"] .timer-page { max-width: 1080px; padding: 40px 24px 36px; }
+[data-layout="desktop"] .timer-stage { padding: 0; }
+[data-layout="desktop"] .timer-title { font-size: 30px; }
 [data-layout="desktop"] .timer-page { --dial: clamp(300px, calc(var(--app-height, 100vh) - 330px), 540px); }
 [data-layout="desktop"] .dial { max-width: var(--dial); margin-top: 20px; container-type: inline-size; --time-size: 24cqw; }
 [data-layout="desktop"] .time { letter-spacing: -.02em; }
