@@ -18,20 +18,20 @@ function rgba(color, alpha = 1) {
     return [color.red / 255, color.green / 255, color.blue / 255, (color.alpha / 255) * alpha];
 }
 
-export const KairosIndicator = GObject.registerClass(
-class KairosIndicator extends PanelMenu.Button {
+export const TimeIndicator = GObject.registerClass(
+class TimeIndicator extends PanelMenu.Button {
     _init(ext) {
-        super._init(0.5, 'Kairos Focus Timer', false);
+        super._init(0.5, 'time Focus Timer', false);
         this._ext = ext;
         this._client = ext.client;
         this._settings = ext.getSettings();
         this._scrollAccum = 0;
         this._tickId = 0;
 
-        const box = new St.BoxLayout({style_class: 'panel-status-menu-box kairos-panel'});
-        this._ring = new St.DrawingArea({style_class: 'kairos-panel-ring', y_align: Clutter.ActorAlign.CENTER});
+        const box = new St.BoxLayout({style_class: 'panel-status-menu-box time-panel'});
+        this._ring = new St.DrawingArea({style_class: 'time-panel-ring', y_align: Clutter.ActorAlign.CENTER});
         this._ring.connect('repaint', area => this._paintRing(area));
-        this._label = new St.Label({style_class: 'kairos-panel-label', y_align: Clutter.ActorAlign.CENTER, text: ''});
+        this._label = new St.Label({style_class: 'time-panel-label', y_align: Clutter.ActorAlign.CENTER, text: ''});
         box.add_child(this._ring);
         box.add_child(this._label);
         this.add_child(box);
@@ -47,22 +47,22 @@ class KairosIndicator extends PanelMenu.Button {
     // --- popup -------------------------------------------------------------
 
     _buildMenu() {
-        const card = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false, style_class: 'kairos-card-item'});
-        const column = new St.BoxLayout({vertical: true, x_expand: true, style_class: 'kairos-card'});
+        const card = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false, style_class: 'time-card-item'});
+        const column = new St.BoxLayout({vertical: true, x_expand: true, style_class: 'time-card'});
 
-        const head = new St.BoxLayout({style_class: 'kairos-card-head'});
-        this._title = new St.Label({style_class: 'kairos-card-title', x_expand: true, y_align: Clutter.ActorAlign.CENTER});
-        this._time = new St.Label({style_class: 'kairos-card-time', y_align: Clutter.ActorAlign.CENTER});
+        const head = new St.BoxLayout({style_class: 'time-card-head'});
+        this._title = new St.Label({style_class: 'time-card-title', x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+        this._time = new St.Label({style_class: 'time-card-time', y_align: Clutter.ActorAlign.CENTER});
         head.add_child(this._title);
         head.add_child(this._time);
 
-        this._subtitle = new St.Label({style_class: 'kairos-card-subtitle', x_expand: true});
+        this._subtitle = new St.Label({style_class: 'time-card-subtitle', x_expand: true});
 
-        this._bar = new St.DrawingArea({style_class: 'kairos-card-progress', x_expand: true});
+        this._bar = new St.DrawingArea({style_class: 'time-card-progress', x_expand: true});
         this._bar.connect('repaint', area => this._paintBar(area));
 
-        const controls = new St.BoxLayout({style_class: 'kairos-card-controls', x_align: Clutter.ActorAlign.CENTER});
-        this._rewindBtn = this._iconButton(this._ext.icon('kairos-rewind-symbolic'), 'Rewind 1 minute', () => this._ext.command({action: 'rewind', ms: 60000}));
+        const controls = new St.BoxLayout({style_class: 'time-card-controls', x_align: Clutter.ActorAlign.CENTER});
+        this._rewindBtn = this._iconButton(this._ext.icon('time-rewind-symbolic'), 'Rewind 1 minute', () => this._ext.command({action: 'rewind', ms: 60000}));
         this._mainBtn = this._iconButton(Gio.ThemedIcon.new('media-playback-start-symbolic'), 'Start', () => this._toggle());
         this._skipBtn = this._iconButton(Gio.ThemedIcon.new('media-skip-forward-symbolic'), 'Skip', () => this._ext.command({action: 'skip'}));
         controls.add_child(this._rewindBtn);
@@ -74,8 +74,8 @@ class KairosIndicator extends PanelMenu.Button {
         column.add_child(this._bar);
         column.add_child(controls);
 
-        const side = new St.BoxLayout({vertical: true, style_class: 'kairos-card-side', y_align: Clutter.ActorAlign.FILL});
-        const expand = this._iconButton(this._ext.icon('kairos-expand-symbolic'), 'Open Kairos', () => {
+        const side = new St.BoxLayout({vertical: true, style_class: 'time-card-side', y_align: Clutter.ActorAlign.FILL});
+        const expand = this._iconButton(this._ext.icon('time-expand-symbolic'), 'Open time', () => {
             this.menu.close();
             this._ext.openWebApp();
         });
@@ -87,7 +87,7 @@ class KairosIndicator extends PanelMenu.Button {
         card.add_child(side);
         this.menu.addMenuItem(card);
 
-        this._statusItem = new PopupMenu.PopupMenuItem('', {reactive: false, can_focus: false, style_class: 'kairos-status-item'});
+        this._statusItem = new PopupMenu.PopupMenuItem('', {reactive: false, can_focus: false, style_class: 'time-status-item'});
         this.menu.addMenuItem(this._statusItem);
 
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
@@ -107,10 +107,10 @@ class KairosIndicator extends PanelMenu.Button {
 
     _iconButton(gicon, accessibleName, callback) {
         const button = new St.Button({
-            style_class: 'kairos-icon-button',
+            style_class: 'time-icon-button',
             can_focus: true,
             accessible_name: accessibleName,
-            child: new St.Icon({gicon, style_class: 'kairos-button-icon'}),
+            child: new St.Icon({gicon, style_class: 'time-button-icon'}),
         });
         button.connect('clicked', () => callback());
         return button;
@@ -146,7 +146,7 @@ class KairosIndicator extends PanelMenu.Button {
         if (!configured || !snap) {
             this._label.text = configured ? '…' : '';
             this._label.visible = configured && type !== 'icon';
-            this._title.text = configured ? 'Connecting…' : 'Kairos';
+            this._title.text = configured ? 'Connecting…' : 'time';
             this._time.text = '';
             this._subtitle.text = configured ? '' : 'Open Preferences → Integrations to connect your server.';
             this._subtitle.visible = true;

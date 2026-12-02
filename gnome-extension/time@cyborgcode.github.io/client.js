@@ -1,4 +1,4 @@
-// Kairos server client for GJS: REST via libsoup 3, live state over a
+// time server client for GJS: REST via libsoup 3, live state over a
 // WebSocket (self-hosted) or polling (Vercel), and offline-first: the Rust
 // timer engine runs locally (WebAssembly), the last state is cached on disk
 // and every change is queued and replayed when the server is reachable.
@@ -8,7 +8,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Soup from 'gi://Soup?version=3.0';
 
-/** The Kairos engine compiled to WebAssembly (same code as the server). */
+/** The time engine compiled to WebAssembly (same code as the server). */
 export class Engine {
     constructor(path) {
         const [, bytes] = Gio.File.new_for_path(path).load_contents(null);
@@ -47,14 +47,14 @@ export class Engine {
 }
 
 function defaultCacheFile() {
-    return GLib.build_filenamev([GLib.get_user_cache_dir(), 'kairos-gnome', 'state.json']);
+    return GLib.build_filenamev([GLib.get_user_cache_dir(), 'time-gnome', 'state.json']);
 }
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-export class KairosClient {
-    constructor({ userAgent = 'kairos-gnome/0.1', live = true, enginePath = null, cacheFile = defaultCacheFile() } = {}) {
+export class TimeClient {
+    constructor({ userAgent = 'time-gnome/0.1', live = true, enginePath = null, cacheFile = defaultCacheFile() } = {}) {
         this._live = live;
         this._cacheFile = live ? cacheFile : null;
         this.engine = null;
@@ -62,7 +62,7 @@ export class KairosClient {
             try {
                 this.engine = new Engine(enginePath);
             } catch (e) {
-                logError(e, 'kairos: offline engine unavailable');
+                logError(e, 'time: offline engine unavailable');
             }
         }
         this.queue = [];
@@ -112,7 +112,7 @@ export class KairosClient {
             try {
                 fn(...args);
             } catch (e) {
-                logError(e, `kairos: ${name} handler`);
+                logError(e, `time: ${name} handler`);
             }
         }
     }
@@ -180,7 +180,7 @@ export class KairosClient {
                 serverVersion: this._serverVersion,
             }));
         } catch (e) {
-            logError(e, 'kairos: saving cache');
+            logError(e, 'time: saving cache');
         }
     }
 
@@ -294,7 +294,7 @@ export class KairosClient {
                 reply = this.engine.tick(reply.state, this.settings, now);
                 this._setLocal(reply, []);
             } catch (e) {
-                logError(e, 'kairos: local engine');
+                logError(e, 'time: local engine');
             }
         }
         if (this.queue.length || !this.online) {
@@ -402,7 +402,7 @@ export class KairosClient {
                 this._scheduleLocalTick();
             }
         } catch (e) {
-            logError(e, 'kairos: local tick');
+            logError(e, 'time: local tick');
         }
     }
 

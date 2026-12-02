@@ -1,4 +1,4 @@
-// Talks to the Kairos server, offline-first.
+// Talks to the time server, offline-first.
 //
 // * The last timer state, settings and lists are cached on the device, so the
 //   app opens and works without a connection.
@@ -13,10 +13,10 @@
 
 import { Engine } from './engine.js';
 
-const TOKEN_KEY = 'kairos.token';
-const OUTBOX_KEY = 'kairos.queue';
-const CACHE_KEY = 'kairos.cache';
-const GET_PREFIX = 'kairos.get:';
+const TOKEN_KEY = 'time.token';
+const OUTBOX_KEY = 'time.queue';
+const CACHE_KEY = 'time.cache';
+const GET_PREFIX = 'time.get:';
 
 const CACHEABLE_GET = /^\/api\/(config|me|settings|subjects|tasks|exams|distractions|stats|stats\/summary|blocks|devices|webhooks)(\?|$)/;
 const COLLECTIONS = /^\/api\/(tasks|subjects|exams|distractions)(?:\/([^/?]+))?$/;
@@ -62,6 +62,8 @@ export class Client extends EventTarget {
   constructor() {
     super();
     this.token = localStorage.getItem(TOKEN_KEY);
+    // Notification buttons read the token from IndexedDB: keep it there.
+    if (this.token) saveTokenForServiceWorker(this.token);
     const cache = read(CACHE_KEY, {});
     this.offset = cache.offset || 0; // server_time - local time
     this.clock = []; // recent clock readings, see clockSample()
@@ -635,7 +637,7 @@ export function deriveEvents(prev, next) {
 // so notification buttons ("Start break", "Skip") work while the app is closed.
 function idb() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open('kairos', 1);
+    const req = indexedDB.open('time', 1);
     req.onupgradeneeded = () => req.result.createObjectStore('kv');
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);

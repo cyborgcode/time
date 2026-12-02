@@ -1,0 +1,5 @@
+@import url("stylesheet.css");
+.time-card-subtitle, .time-status-item { color: rgba(0, 0, 0, 0.55); }
+.time-card-side { border-left-color: rgba(0, 0, 0, 0.12); }
+.time-icon-button:hover { background-color: rgba(0, 0, 0, 0.08); }
+.time-icon-button:active { background-color: rgba(0, 0, 0, 0.14); }

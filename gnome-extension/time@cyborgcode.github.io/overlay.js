@@ -38,8 +38,8 @@ export class BreakOverlay {
         }
         this.blockId = blockId;
         const actor = new St.Widget({
-            name: 'kairosOverlay',
-            style_class: 'kairos-overlay',
+            name: 'timeOverlay',
+            style_class: 'time-overlay',
             reactive: true,
             can_focus: true,
             opacity: 0,
@@ -57,7 +57,7 @@ export class BreakOverlay {
                 }));
                 actor.add_style_class_name('blurred');
             } catch (e) {
-                logError(e, 'kairos: blur unavailable');
+                logError(e, 'time: blur unavailable');
             }
         }
 
@@ -79,15 +79,15 @@ export class BreakOverlay {
             y_expand: true,
             x_align: Clutter.ActorAlign.CENTER,
             y_align: Clutter.ActorAlign.CENTER,
-            style_class: 'kairos-overlay-center',
+            style_class: 'time-overlay-center',
         });
-        this._time = new St.Label({style_class: 'kairos-overlay-time', x_align: Clutter.ActorAlign.CENTER});
-        this._message = new St.Label({style_class: 'kairos-overlay-message', x_align: Clutter.ActorAlign.CENTER});
+        this._time = new St.Label({style_class: 'time-overlay-time', x_align: Clutter.ActorAlign.CENTER});
+        this._message = new St.Label({style_class: 'time-overlay-message', x_align: Clutter.ActorAlign.CENTER});
         center.add_child(this._time);
         center.add_child(this._message);
 
         const actions = new St.BoxLayout({
-            style_class: 'kairos-overlay-actions',
+            style_class: 'time-overlay-actions',
             x_expand: true,
             y_expand: true,
             x_align: Clutter.ActorAlign.END,
@@ -128,21 +128,43 @@ export class BreakOverlay {
             return Clutter.EVENT_STOP;
         });
 
-        Main.uiGroup.add_child(actor);
+        // As Shell chrome, the overlay is part of the input region, so its
+        // buttons get clicks even when the modal grab below couldn't take the
+        // pointer (X11, another app holding the input when the break starts).
+        Main.layoutManager.addTopChrome(actor);
         this._actor = actor;
-        this._grab = Main.pushModal(actor, {actionMode: Shell.ActionMode.SYSTEM_MODAL});
-        actor.grab_key_focus();
+        this._takeInput();
         actor.ease({opacity: 255, duration: 600, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
         this._inhibitScreensaver();
         this._update();
     }
 
+    // Take keyboard and pointer like a system dialog. A grab that didn't get
+    // the pointer is given back and tried again shortly, as GNOME's own
+    // dialogs do, instead of leaving a half-modal overlay on screen.
+    _takeInput() {
+        if (!this._actor || this._grab)
+            return;
+        const grab = Main.pushModal(this._actor, {actionMode: Shell.ActionMode.SYSTEM_MODAL});
+        if (grab.get_seat_state() & Clutter.GrabState.POINTER) {
+            this._grab = grab;
+            this._actor.grab_key_focus();
+            return;
+        }
+        Main.popModal(grab);
+        this._grabRetryId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => {
+            this._grabRetryId = 0;
+            this._takeInput();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
     _button(iconName, label, callback) {
         const button = new St.Button({
-            style_class: 'kairos-overlay-button',
+            style_class: 'time-overlay-button',
             can_focus: true,
             accessible_name: label,
-            child: new St.Icon({icon_name: iconName, style_class: 'kairos-overlay-icon'}),
+            child: new St.Icon({icon_name: iconName, style_class: 'time-overlay-icon'}),
         });
         button.connect('clicked', () => callback());
         return button;
@@ -188,6 +210,10 @@ export class BreakOverlay {
             GLib.source_remove(this._tickId);
             this._tickId = 0;
         }
+        if (this._grabRetryId) {
+            GLib.source_remove(this._grabRetryId);
+            this._grabRetryId = 0;
+        }
         if (this._grab) {
             Main.popModal(this._grab);
             this._grab = null;
@@ -197,7 +223,10 @@ export class BreakOverlay {
             opacity: 0,
             duration: 400,
             mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-            onComplete: () => actor.destroy(),
+            onComplete: () => {
+                Main.layoutManager.removeChrome(actor);
+                actor.destroy();
+            },
         });
     }
 
@@ -205,7 +234,7 @@ export class BreakOverlay {
     _inhibitScreensaver() {
         Gio.DBus.session.call(
             'org.gnome.SessionManager', '/org/gnome/SessionManager', 'org.gnome.SessionManager', 'Inhibit',
-            new GLib.Variant('(susu)', ['kairos', 0, 'Break reminder is open', 8]),
+            new GLib.Variant('(susu)', ['time', 0, 'Break reminder is open', 8]),
             new GLib.VariantType('(u)'), Gio.DBusCallFlags.NONE, -1, null,
             (conn, res) => {
                 try {

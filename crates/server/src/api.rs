@@ -7,8 +7,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
-use kairos_core::stats::{self, Report, Streak};
-use kairos_core::{new_id, Command, Phase, Settings, MINUTE};
+use time_engine::stats::{self, Report, Streak};
+use time_engine::{new_id, Command, Phase, Settings, MINUTE};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -65,7 +65,7 @@ pub fn router() -> Router<AppState> {
 
 async fn config(State(app): State<AppState>) -> AppResult<Json<Value>> {
     Ok(Json(json!({
-        "name": "Kairos",
+        "name": "time",
         "version": env!("CARGO_PKG_VERSION"),
         "signup_allowed": signup_allowed(&app).await?,
         "vapid_public_key": app.push.public_key,
@@ -716,7 +716,7 @@ async fn export_csv(State(app): State<AppState>, auth: AuthUser) -> AppResult<Re
     Ok((
         [
             (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
-            (header::CONTENT_DISPOSITION, "attachment; filename=\"kairos-sessions.csv\""),
+            (header::CONTENT_DISPOSITION, "attachment; filename=\"time-sessions.csv\""),
         ],
         out,
     )
@@ -738,7 +738,7 @@ async fn export_json(State(app): State<AppState>, auth: AuthUser) -> AppResult<R
     Ok((
         [
             (header::CONTENT_TYPE, "application/json"),
-            (header::CONTENT_DISPOSITION, "attachment; filename=\"kairos-export.json\""),
+            (header::CONTENT_DISPOSITION, "attachment; filename=\"time-export.json\""),
         ],
         body.to_string(),
     )
@@ -778,9 +778,9 @@ async fn push_unsubscribe(State(app): State<AppState>, auth: AuthUser, Json(p): 
 
 async fn push_test(State(app): State<AppState>, auth: AuthUser) -> AppResult<StatusCode> {
     let n = crate::push::Notification {
-        title: "Kairos notifications work ✅".into(),
+        title: "time notifications work ✅".into(),
         body: "You'll be notified here when a focus block or break ends.".into(),
-        tag: "kairos-test".into(),
+        tag: "time-test".into(),
         kind: "test".into(),
         ..Default::default()
     };
@@ -804,7 +804,7 @@ async fn create_webhook(State(app): State<AppState>, auth: AuthUser, Json(mut w)
         w.events = vec!["*".into()];
     }
     if w.secret.is_empty() {
-        w.secret = auth::new_token().replacen("kai_", "whsec_", 1);
+        w.secret = auth::new_token().replacen("time_", "whsec_", 1);
     }
     app.db.insert_webhook(&auth.user_id, &w).await?;
     Ok(Json(w))

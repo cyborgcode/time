@@ -1,4 +1,4 @@
-UUID = kairos@cyborgcode.github.io
+UUID = time@cyborgcode.github.io
 SRC = $(UUID)
 DEST = $(HOME)/.local/share/gnome-shell/extensions/$(UUID)
 ZIP = $(UUID).shell-extension.zip
@@ -19,6 +19,7 @@ zip: schemas
 	cd $(SRC) && zip -qr ../$(ZIP) .
 
 install: zip
+	-gnome-extensions uninstall kairos@cyborgcode.github.io 2>/dev/null  # the app's former name
 	gnome-extensions install --force $(ZIP)
 	@echo "Installed. Log out and back in (Wayland) or press Alt+F2, r (X11), then run:"
 	@echo "  gnome-extensions enable $(UUID)"

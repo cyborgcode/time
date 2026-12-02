@@ -1,0 +1,39 @@
+/* Top bar */
+.time-panel { spacing: 6px; }
+.time-panel-ring { width: 16px; height: 16px; }
+.time-panel-label { font-feature-settings: "tnum"; font-weight: bold; }
+
+/* Popup: the compact card */
+.time-card-item { padding: 6px 6px 4px 12px; spacing: 0; }
+.time-card-item:hover, .time-card-item:active { background-color: transparent; }
+.time-card { min-width: 250px; spacing: 6px; padding-right: 10px; }
+.time-card-title { font-size: 1.3em; font-weight: 800; }
+.time-card-time { font-size: 1.55em; font-weight: bold; font-feature-settings: "tnum"; }
+.time-card-subtitle { font-size: 0.9em; color: rgba(255, 255, 255, 0.6); }
+.time-card-progress { height: 5px; margin: 6px 0 4px; }
+.time-card-controls { spacing: 18px; }
+.time-card-side { border-left: 1px solid rgba(255, 255, 255, 0.12); padding-left: 8px; }
+.time-icon-button { border-radius: 99px; padding: 8px; }
+.time-icon-button:hover { background-color: rgba(255, 255, 255, 0.1); }
+.time-icon-button:active { background-color: rgba(255, 255, 255, 0.18); }
+.time-icon-button:focus { box-shadow: inset 0 0 0 2px st-transparentize(-st-accent-color, 0.4); }
+.time-button-icon { icon-size: 16px; }
+.time-status-item { font-size: 0.9em; color: rgba(255, 255, 255, 0.6); }
+
+/* Break overlay */
+.time-overlay { background-color: rgba(0, 0, 0, 0.82); }
+.time-overlay.blurred { background-color: rgba(0, 0, 0, 0.12); }
+.time-overlay-center { spacing: 18px; }
+.time-overlay-time {
+  color: #ffffff;
+  font-size: 112px;
+  font-weight: 800;
+  font-feature-settings: "tnum";
+  text-shadow: 0 2px 20px rgba(0, 0, 0, 0.25);
+}
+.time-overlay-message { color: #ffffff; font-size: 19px; }
+.time-overlay-actions { spacing: 8px; margin: 22px; }
+.time-overlay-button { border-radius: 99px; padding: 10px; color: #ffffff; }
+.time-overlay-button:hover { background-color: rgba(255, 255, 255, 0.15); }
+.time-overlay-button:focus { box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.5); }
+.time-overlay-icon { icon-size: 24px; color: #ffffff; }

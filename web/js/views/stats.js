@@ -249,8 +249,8 @@ function extras(data, r, blocks) {
     })));
   }
   parts.push(h('div', { class: 'row center', style: { gap: '8px', marginTop: '4px' } },
-    h('button', { onclick: () => download('/api/export/blocks.csv', 'kairos-sessions.csv') }, 'Export CSV'),
-    h('button', { onclick: () => download('/api/export/all.json', 'kairos-export.json') }, 'Export All')));
+    h('button', { onclick: () => download('/api/export/blocks.csv', 'time-sessions.csv') }, 'Export CSV'),
+    h('button', { onclick: () => download('/api/export/all.json', 'time-export.json') }, 'Export All')));
   return h('div', { class: 'stats-extra' }, parts);
 }
 

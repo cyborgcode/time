@@ -4,7 +4,7 @@
 
 use chrono::{Duration, NaiveDate, TimeZone};
 use chrono_tz::Tz;
-use kairos_core::{pomodoro_score, BlockRecord, Phase, MINUTE};
+use time_engine::{pomodoro_score, BlockRecord, Phase, MINUTE};
 
 use crate::db::{Db, Stmt};
 
@@ -36,7 +36,7 @@ fn local(tz: Tz, date: NaiveDate, minutes: i64) -> Option<i64> {
 /// Statements inserting the sample history (oldest first).
 pub fn history(user_id: &str, tz: Tz, now: i64) -> Vec<Stmt> {
     let mut rng = Rng::new(user_id);
-    let today = kairos_core::stats::local_date(now, tz);
+    let today = time_engine::stats::local_date(now, tz);
     let mut stmts = Vec::new();
     let mut n = 0u32;
     for days_ago in (0..=42).rev() {

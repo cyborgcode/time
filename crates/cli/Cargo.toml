@@ -1,16 +1,16 @@
 [package]
-name = "kairos-cli"
-description = "Command line for Kairos: control the timer, status-bar output, shell hooks"
+name = "time-cli"
+description = "Command line for time: control the timer, status-bar output, shell hooks"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "kairos"
+name = "time-cli"
 path = "src/main.rs"
 
 [dependencies]
-kairos-core = { path = "../core" }
+time-engine = { path = "../core" }
 serde.workspace = true
 serde_json.workspace = true
 clap = { version = "4", features = ["derive"] }

@@ -15,8 +15,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use kairos_core::stats;
-use kairos_core::{Command, Event, Phase, Settings, TimerState, MINUTE};
+use time_engine::stats;
+use time_engine::{Command, Event, Phase, Settings, TimerState, MINUTE};
 use serde::Serialize;
 use serde_json::json;
 use tokio::sync::{broadcast, Notify};
@@ -56,7 +56,7 @@ pub struct Snapshot {
 pub struct Waker {
     pub qstash_url: String,
     pub token: String,
-    /// Public base URL of this deployment, e.g. https://kairos.vercel.app
+    /// Public base URL of this deployment, e.g. https://time.vercel.app
     pub callback_base: String,
     pub secret: String,
 }
@@ -496,7 +496,7 @@ impl Effects {
             let n = Notification {
                 title: "Daily goal reached 🎯".into(),
                 body: if streak > 1 { format!("{streak}-day streak — keep it going!") } else { "Great work today!".into() },
-                tag: "kairos-goal".into(),
+                tag: "time-goal".into(),
                 kind: "goal_reached".into(),
                 ..Default::default()
             };
@@ -556,7 +556,7 @@ fn compose_notification(events: &[Event], state: &TimerState, settings: &Setting
     let base = |title: String, body: String, kind: &str| Notification {
         title,
         body,
-        tag: "kairos-timer".into(),
+        tag: "time-timer".into(),
         kind: kind.into(),
         ..Default::default()
     };

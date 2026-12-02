@@ -1,4 +1,4 @@
-// Kairos PWA entry point: auth, header bar + routing, and the reactions to
+// time PWA entry point: auth, header bar + routing, and the reactions to
 // timer events (sounds, vibration, break overlay, wake lock, window title).
 
 import { api, store, prefs, sound, applyTheme, timing, deviceName } from './ctx.js';
@@ -102,8 +102,8 @@ async function startApp() {
   handleLaunchAction();
   setInterval(frame, 250);
   document.addEventListener('visibilitychange', () => { syncWakeLock(); frame(); });
-  document.addEventListener('kairos:ambient', syncAmbient);
-  document.addEventListener('kairos:wakelock', syncWakeLock);
+  document.addEventListener('time:ambient', syncAmbient);
+  document.addEventListener('time:wakelock', syncWakeLock);
   document.addEventListener('keydown', shortcuts);
 }
 
@@ -123,7 +123,7 @@ function showAuth() {
   const draw = (error = '') => {
     const form = h('form', { class: 'auth', onsubmit: submit },
       logo(),
-      h('h1', {}, 'Kairos'),
+      h('h1', {}, 'time'),
       h('p', { class: 'dim' }, mode === 'register' ? 'Create your account. The timer lives on this server, so every device stays in sync.' : 'Sign in to sync your timer.'),
       store.configError ? h('div', { class: 'boxed-list', style: { padding: '14px', textAlign: 'left' } },
         h('strong', {}, 'Server setup needed'), h('p', { class: 'dim small', style: { marginTop: '6px' } }, store.configError)) : null,
@@ -246,7 +246,7 @@ function openMenu(anchor) {
     '-',
     { label: 'Preferences', accel: ',', onclick: () => { location.hash = '#/preferences'; } },
     { label: 'Keyboard Shortcuts', onclick: showShortcuts },
-    { label: 'About Kairos', onclick: showAbout },
+    { label: 'About time', onclick: showAbout },
     '-',
     { status: api.online ? `Synced as ${store.user?.username || ''}` : 'Offline — changes will sync later' },
     { label: 'Sign Out', onclick: signOut },
@@ -260,7 +260,7 @@ function showShortcuts() {
 function showAbout() {
   dialog('About', h('div', { class: 'stack center', style: { alignItems: 'center' } },
     logo(),
-    h('h2', {}, 'Kairos'),
+    h('h2', {}, 'time'),
     h('p', { class: 'dim' }, `Version ${store.config?.version || ''}`),
     h('p', {}, 'A Pomodoro & Flowtime timer that runs in the cloud: start on your laptop, get the break reminder on your phone.'),
     h('p', { class: 'caption' }, 'Inspired by Focus Timer for GNOME. Free software (GPL-3.0-or-later).'),
@@ -381,7 +381,7 @@ function alertFinished(phase) {
       const s = api.snapshot.state;
       reg.showNotification(phase === 'pomodoro' ? 'Pomodoro finished' : 'Break is over', {
         body: s.status === 'running' ? `${PHASE_TITLES[s.phase]} started` : `Ready for ${PHASE_TITLES[s.phase].toLowerCase()}?`,
-        tag: 'kairos-timer', icon: '/icons/icon-192.png', badge: '/icons/badge-96.png',
+        tag: 'time-timer', icon: '/icons/icon-192.png', badge: '/icons/badge-96.png',
       });
     });
   }
@@ -395,7 +395,7 @@ function frame() {
   tickTimer();
   const active = s.status === 'running' || s.status === 'paused';
   const label = `${fmtClock(t.display)} – ${PHASE_TITLES[s.phase]}`;
-  document.title = prefs.titleTimer && active ? `${s.status === 'paused' ? '⏸ ' : ''}${label}` : 'Kairos';
+  document.title = prefs.titleTimer && active ? `${s.status === 'paused' ? '⏸ ' : ''}${label}` : 'time';
 
   // Ring locally the moment the countdown hits zero when there's no push
   // channel (polling or offline); the server catches up right after.

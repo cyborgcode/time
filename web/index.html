@@ -3,23 +3,32 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-  <meta name="description" content="Kairos: a cloud-synced focus timer for students.">
+  <meta name="description" content="time: a cloud-synced focus timer for students.">
   <meta name="theme-color" content="#fafafb" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#18181b" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <meta name="apple-mobile-web-app-title" content="Kairos">
-  <title>Kairos</title>
+  <meta name="apple-mobile-web-app-title" content="time">
+  <title>time</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
   <script>
+    // The app used to be called Kairos: move its saved data (sign-in,
+    // preferences, offline queue, cached screens) to the new names once.
+    try {
+      Object.keys(localStorage).filter(function (k) { return k.indexOf('kairos.') === 0; }).forEach(function (k) {
+        var key = 'time.' + k.slice(7);
+        if (localStorage.getItem(key) === null) localStorage.setItem(key, localStorage.getItem(k));
+        localStorage.removeItem(k);
+      });
+    } catch (e) {}
     // iOS saves the home-screen icon once, when you add the app. Put the twin
-    // that matches the appearance you're in (or the theme picked in Kairos)
+    // that matches the appearance you're in (or the theme picked in the app)
     // into the page as it loads, so it's there whenever iOS looks.
     (function () {
       var theme = 'system';
-      try { theme = JSON.parse(localStorage.getItem('kairos.prefs') || '{}').theme || 'system'; } catch (e) {}
+      try { theme = JSON.parse(localStorage.getItem('time.prefs') || '{}').theme || 'system'; } catch (e) {}
       var dark = theme === 'dark' || (theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
       document.write('<link rel="apple-touch-icon" href="/icons/apple-touch-icon' + (dark ? '-dark' : '') + '.png?v=12">');
     })();
@@ -33,7 +42,7 @@
       var root = document.documentElement;
       var set = function () { root.style.setProperty('--app-height', window.innerHeight + 'px'); };
       // A computer (mouse or trackpad, wide window) gets the desktop layout,
-      // e.g. when the GNOME extension opens Kairos in the browser.
+      // e.g. when the GNOME extension opens time in the browser.
       var desktop = matchMedia('(hover: hover) and (pointer: fine) and (min-width: 900px)');
       var layout = function () { root.dataset.layout = desktop.matches ? 'desktop' : 'mobile'; };
       layout();
@@ -64,6 +73,6 @@
   <div id="app"><main class="auth-wrap"><p class="muted center">Loading…</p></main></div>
   <div id="overlay" hidden></div>
   <div id="toast" role="status" aria-live="polite"></div>
-  <noscript>Kairos needs JavaScript.</noscript>
+  <noscript>time needs JavaScript.</noscript>
 </body>
 </html>

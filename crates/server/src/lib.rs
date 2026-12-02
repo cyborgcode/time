@@ -1,19 +1,19 @@
-//! Kairos sync server as a library: the self-hosted binary (`main.rs`) and the
+//! time sync server as a library: the self-hosted binary (`main.rs`) and the
 //! Vercel function (`/api/main.rs`) both build their app from here.
 //!
 //! Configuration comes from environment variables:
 //!
 //! | variable | meaning |
 //! |---|---|
-//! | `KAIROS_DATA_DIR` | SQLite database, keys and backups (self-hosted, default `./data`) |
+//! | `TIME_DATA_DIR` | SQLite database, keys and backups (self-hosted, default `./data`) |
 //! | `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN` | use a Turso / libSQL database instead (required on Vercel) |
-//! | `KAIROS_MODE` | `serverless` or `persistent` (default: `serverless` on Vercel) |
-//! | `KAIROS_SIGNUP` | `first` (default) / `open` / `closed` |
-//! | `KAIROS_VAPID_SUBJECT` | contact for push services |
+//! | `TIME_MODE` | `serverless` or `persistent` (default: `serverless` on Vercel) |
+//! | `TIME_SIGNUP` | `first` (default) / `open` / `closed` |
+//! | `TIME_VAPID_SUBJECT` | contact for push services |
 //! | `QSTASH_TOKEN`, `QSTASH_URL` | Upstash QStash for exact wake-ups in serverless mode |
-//! | `KAIROS_PUBLIC_URL` | public address (defaults to Vercel's production URL) |
-//! | `CRON_SECRET` / `KAIROS_CRON_SECRET` | protects `/api/cron/tick` |
-//! | `KAIROS_WEBHOOKS_ALLOW_PRIVATE` | `1` lets webhooks reach LAN addresses |
+//! | `TIME_PUBLIC_URL` | public address (defaults to Vercel's production URL) |
+//! | `CRON_SECRET` / `TIME_CRON_SECRET` | protects `/api/cron/tick` |
+//! | `TIME_WEBHOOKS_ALLOW_PRIVATE` | `1` lets webhooks reach LAN addresses |
 
 pub mod api;
 mod auth;
@@ -100,16 +100,16 @@ pub struct Config {
 impl Config {
     pub fn from_env() -> anyhow::Result<Config> {
         let on_vercel = env("VERCEL").is_some();
-        let remote = env("TURSO_DATABASE_URL").or_else(|| env("LIBSQL_URL")).or_else(|| env("KAIROS_DATABASE_URL"));
+        let remote = env("TURSO_DATABASE_URL").or_else(|| env("LIBSQL_URL")).or_else(|| env("TIME_DATABASE_URL"));
         let storage = match remote {
             Some(url) => Storage::Remote {
                 url,
-                token: env("TURSO_AUTH_TOKEN").or_else(|| env("LIBSQL_AUTH_TOKEN")).or_else(|| env("KAIROS_DATABASE_TOKEN")).unwrap_or_default(),
+                token: env("TURSO_AUTH_TOKEN").or_else(|| env("LIBSQL_AUTH_TOKEN")).or_else(|| env("TIME_DATABASE_TOKEN")).unwrap_or_default(),
             },
             None => {
                 #[cfg(feature = "sqlite")]
                 {
-                    Storage::Local(std::path::PathBuf::from(env_or("KAIROS_DATA_DIR", "./data")))
+                    Storage::Local(std::path::PathBuf::from(env_or("TIME_DATA_DIR", "./data")))
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
@@ -120,13 +120,13 @@ impl Config {
                 }
             }
         };
-        let mode = match env("KAIROS_MODE").as_deref() {
+        let mode = match env("TIME_MODE").as_deref() {
             Some("serverless") => Mode::Serverless,
             Some("persistent") => Mode::Persistent,
             _ if on_vercel => Mode::Serverless,
             _ => Mode::Persistent,
         };
-        let signup = match env_or("KAIROS_SIGNUP", "first").as_str() {
+        let signup = match env_or("TIME_SIGNUP", "first").as_str() {
             "open" => Signup::Open,
             "closed" => Signup::Closed,
             _ => Signup::First,
@@ -137,32 +137,42 @@ impl Config {
             signup,
             // Push services need a contact; Apple rejects placeholder addresses,
             // so fall back to the site's own https URL when we know it.
-            vapid_subject: env("KAIROS_VAPID_SUBJECT")
-                .or_else(|| env("KAIROS_PUBLIC_URL"))
+            vapid_subject: env("TIME_VAPID_SUBJECT")
+                .or_else(|| env("TIME_PUBLIC_URL"))
                 .or_else(|| env("VERCEL_PROJECT_PRODUCTION_URL").map(|h| format!("https://{h}")))
                 .unwrap_or_else(|| "mailto:admin@localhost".into()),
-            allow_private_webhooks: env_or("KAIROS_WEBHOOKS_ALLOW_PRIVATE", "0") == "1",
+            allow_private_webhooks: env_or("TIME_WEBHOOKS_ALLOW_PRIVATE", "0") == "1",
         })
     }
 }
 
 /// Open the database and build the shared application state.
 pub async fn build_state(config: &Config) -> anyhow::Result<AppState> {
-    let http = reqwest::Client::builder().user_agent(concat!("kairos/", env!("CARGO_PKG_VERSION"))).build()?;
+    let http = reqwest::Client::builder().user_agent(concat!("time/", env!("CARGO_PKG_VERSION"))).build()?;
     let db = match &config.storage {
         #[cfg(feature = "sqlite")]
         Storage::Local(dir) => {
             std::fs::create_dir_all(dir)?;
-            db::Db::open_local(&dir.join("kairos.db")).await?
+            // The app used to be called Kairos: adopt its database file once.
+            let path = dir.join("time.db");
+            if !path.exists() {
+                for ext in ["", "-wal", "-shm"] {
+                    let old = dir.join(format!("kairos.db{ext}"));
+                    if old.exists() {
+                        std::fs::rename(&old, dir.join(format!("time.db{ext}")))?;
+                    }
+                }
+            }
+            db::Db::open_local(&path).await?
         }
         Storage::Remote { url, token } => db::Db::open_remote(url, token, http.clone()).await?,
     };
     let push = Arc::new(push::Push::init(&db, config.vapid_subject.clone(), http.clone()).await?);
-    let cron_secret = env("KAIROS_CRON_SECRET").or_else(|| env("CRON_SECRET")).unwrap_or_else(|| push.derived_secret());
+    let cron_secret = env("TIME_CRON_SECRET").or_else(|| env("CRON_SECRET")).unwrap_or_else(|| push.derived_secret());
 
     let waker = match (config.mode, env("QSTASH_TOKEN")) {
         (Mode::Serverless, Some(token)) => {
-            let base = env("KAIROS_PUBLIC_URL").or_else(|| env("VERCEL_PROJECT_PRODUCTION_URL").map(|h| format!("https://{h}")));
+            let base = env("TIME_PUBLIC_URL").or_else(|| env("VERCEL_PROJECT_PRODUCTION_URL").map(|h| format!("https://{h}")));
             match base {
                 Some(callback_base) => Some(hub::Waker {
                     qstash_url: env_or("QSTASH_URL", "https://qstash.upstash.io"),
@@ -171,7 +181,7 @@ pub async fn build_state(config: &Config) -> anyhow::Result<AppState> {
                     secret: cron_secret.clone(),
                 }),
                 None => {
-                    tracing::warn!("QSTASH_TOKEN is set but the public URL is unknown; set KAIROS_PUBLIC_URL");
+                    tracing::warn!("QSTASH_TOKEN is set but the public URL is unknown; set TIME_PUBLIC_URL");
                     None
                 }
             }

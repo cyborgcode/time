@@ -14,7 +14,7 @@ export const store = {
 };
 
 // Preferences that belong to this device only (not synced).
-const PREF_KEY = 'kairos.prefs';
+const PREF_KEY = 'time.prefs';
 const DEFAULT_PREFS = {
   theme: 'system',
   sounds: true,

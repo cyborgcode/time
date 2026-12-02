@@ -1,5 +1,0 @@
-@import url("stylesheet.css");
-.kairos-card-subtitle, .kairos-status-item { color: rgba(0, 0, 0, 0.55); }
-.kairos-card-side { border-left-color: rgba(0, 0, 0, 0.12); }
-.kairos-icon-button:hover { background-color: rgba(0, 0, 0, 0.08); }
-.kairos-icon-button:active { background-color: rgba(0, 0, 0, 0.14); }

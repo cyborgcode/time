@@ -10,7 +10,7 @@ use std::sync::Arc;
 #[cfg(feature = "sqlite")]
 use std::sync::Mutex;
 
-use kairos_core::{BlockRecord, Phase, Settings, TimerState};
+use time_engine::{BlockRecord, Phase, Settings, TimerState};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 

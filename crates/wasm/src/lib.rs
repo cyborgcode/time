@@ -1,4 +1,4 @@
-//! The Kairos engine for devices, with a deliberately tiny ABI so it loads the
+//! The time engine for devices, with a deliberately tiny ABI so it loads the
 //! same way in browsers and in GJS (GNOME Shell) without generated glue:
 //!
 //! ```text
@@ -11,7 +11,7 @@
 //! "command", "now", "seed"}`. Replies: `{"state", "events", "deadline"}` or
 //! `{"error"}`. Same code as the server, so offline transitions match.
 
-use kairos_core::{Command, Event, Settings, TimerState};
+use time_engine::{Command, Event, Settings, TimerState};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -37,7 +37,7 @@ pub fn handle(input: &str) -> String {
     };
     #[cfg(target_arch = "wasm32")]
     if let Some(seed) = req.seed {
-        kairos_core::seed_ids(seed);
+        time_engine::seed_ids(seed);
     }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = req.seed;

@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<schemalist gettext-domain="kairos">
-  <schema id="org.gnome.shell.extensions.kairos" path="/org/gnome/shell/extensions/kairos/">
+<schemalist gettext-domain="time">
+  <schema id="org.gnome.shell.extensions.time" path="/org/gnome/shell/extensions/time/">
     <!-- Connection -->
     <key name="server-url" type="s">
       <default>""</default>
-      <summary>Kairos server URL</summary>
-      <description>For example https://kairos.example.com</description>
+      <summary>time server URL</summary>
+      <description>For example https://time.example.com</description>
     </key>
     <key name="token" type="s">
       <default>""</default>
@@ -91,7 +91,7 @@
     <!-- Internal -->
     <key name="dnd-restore" type="b">
       <default>false</default>
-      <summary>Banners were turned off by Kairos and must be restored</summary>
+      <summary>Banners were turned off by time and must be restored</summary>
     </key>
   </schema>
 </schemalist>

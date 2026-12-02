@@ -36,7 +36,7 @@ export function clear(el, ...children) {
 
 export const $ = (sel, root = document) => root.querySelector(sel);
 
-// --- symbolic icons (16×16, drawn for Kairos) --------------------------------
+// --- symbolic icons (16×16, drawn for time) --------------------------------
 
 const S = 'fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"';
 const ICONS = {

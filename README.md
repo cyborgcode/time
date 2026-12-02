@@ -1,6 +1,6 @@
-# Kairos — a focus timer that lives in the cloud
+# time — a focus timer that lives in the cloud
 
-Kairos is a Pomodoro & Flowtime timer for students, inspired by
+time is a Pomodoro & Flowtime timer for students, inspired by
 [Focus Timer](https://github.com/focustimerhq/FocusTimer) (formerly *gnome-pomodoro*).
 The difference: **the timer runs on your server**, not on a device.
 
@@ -23,13 +23,13 @@ The difference: **the timer runs on your server**, not on a device.
 flowchart LR
   subgraph Vercel["Vercel (free Hobby plan)"]
     W[PWA static files]
-    F["Rust function<br/>kairos-server + kairos-core"]
+    F["Rust function<br/>time-server + time-engine"]
   end
   F --- T[(Turso<br/>SQLite in the cloud)]
   Q[Upstash QStash] -- "wakes the function<br/>when a block ends" --> F
   PWA["PWA (phone / browser)"] <-- REST + polling --> F
   GX["GNOME Shell extension"] <-- REST + polling --> F
-  CLI["kairos CLI"] <-- REST + polling --> F
+  CLI["time CLI"] <-- REST + polling --> F
   F -- Web Push --> Phone["phone, app closed"]
 ```
 
@@ -41,7 +41,7 @@ file, WebSocket push to devices and an in-process scheduler; see *Self-hosting* 
 | `crates/core` | The timer engine: a pure state machine (no I/O) with unit tests. |
 | `crates/server` | Sync server library + self-hosted binary: accounts, REST API, live state (WebSocket or polling), Web Push, webhooks. |
 | `api/main.rs`, `vercel.json` | The same server packaged as a single Vercel function. |
-| `crates/cli` | `kairos` command line: controls, status-bar output, shell hooks. |
+| `crates/cli` | `time` command line: controls, status-bar output, shell hooks. |
 | `crates/wasm` | The engine compiled to WebAssembly for offline use on devices. |
 | `web/` | The PWA (vanilla JS, no build step), styled after libadwaita / Focus Timer. |
 | `gnome-extension/` | GNOME Shell extension for Ubuntu (GNOME 46–50). |
@@ -118,7 +118,7 @@ Everything below fits in free plans: Vercel Hobby, Turso Free and Upstash QStash
 1. **Database — Turso (free).** Sign up at [turso.tech](https://turso.tech) and create a
    database in the region closest to you. Copy its **URL** (`libsql://…turso.io`) and
    create an **auth token**. With the CLI that's
-   `turso db create kairos`, `turso db show kairos --url` and `turso db tokens create kairos`.
+   `turso db create time`, `turso db show time-cli --url` and `turso db tokens create time`.
 2. **Deploy.** On [vercel.com/new](https://vercel.com/new), import this GitHub repository.
    Keep the defaults (no framework). Under *Environment Variables* add:
 
@@ -126,7 +126,7 @@ Everything below fits in free plans: Vercel Hobby, Turso Free and Upstash QStash
    |---|---|
    | `TURSO_DATABASE_URL` | the `libsql://…` URL |
    | `TURSO_AUTH_TOKEN` | the token |
-   | `KAIROS_VAPID_SUBJECT` | optional: `mailto:` + your email (defaults to your site's address) |
+   | `TIME_VAPID_SUBJECT` | optional: `mailto:` + your email (defaults to your site's address) |
 
    Click **Deploy**. The first build compiles the Rust function and takes a few minutes.
 3. **Phone notifications with every device closed (optional but recommended).**
@@ -135,7 +135,7 @@ Everything below fits in free plans: Vercel Hobby, Turso Free and Upstash QStash
    Without it, transitions still happen on time whenever a device is open. With it, the
    server wakes itself at every block end and pushes to your phone.
 4. Open `https://<your-project>.vercel.app`. The first account you create is the owner;
-   set `KAIROS_SIGNUP=open` if friends should be able to join.
+   set `TIME_SIGNUP=open` if friends should be able to join.
 
 Tips:
 - Use the **production domain** (e.g. `https://<project>.vercel.app`) on your devices. With
@@ -149,7 +149,7 @@ Tips:
 **Try it locally:**
 
 ```bash
-cargo run --release -p kairos-server
+cargo run --release -p time-server
 # → http://localhost:8080  (the first account you create is the owner)
 ```
 
@@ -157,7 +157,7 @@ cargo run --release -p kairos-server
 On any small VPS or home server, point a domain at it, then:
 
 ```bash
-KAIROS_DOMAIN=kairos.example.com KAIROS_CONTACT=mailto:you@example.com docker compose up -d
+TIME_DOMAIN=time.example.com TIME_CONTACT=mailto:you@example.com docker compose up -d
 ```
 
 Caddy gets a Let's Encrypt certificate automatically. A systemd unit for running without
@@ -168,23 +168,23 @@ QStash is needed.
 |---|---|---|
 | `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | — | Use a Turso database (required on Vercel) |
 | `QSTASH_TOKEN`, `QSTASH_URL` | — | Exact wake-ups on serverless hosts |
-| `KAIROS_PUBLIC_URL` | Vercel's production URL | Address QStash calls back |
-| `KAIROS_MODE` | `serverless` on Vercel, else `persistent` | Override the mode |
-| `KAIROS_BIND` | `0.0.0.0:8080` | Listen address (self-hosted) |
-| `KAIROS_DATA_DIR` | `./data` | SQLite database, push keys, backups (self-hosted) |
-| `KAIROS_WEB_DIR` | `./web` | PWA files (self-hosted) |
-| `KAIROS_SIGNUP` | `first` | `first` = only the first account; `open` = friends can sign up; `closed` |
-| `KAIROS_VAPID_SUBJECT` | `mailto:admin@localhost` | Contact address sent to push services |
-| `KAIROS_BACKUPS` | `7` | Daily backups to keep (self-hosted; 0 disables) |
+| `TIME_PUBLIC_URL` | Vercel's production URL | Address QStash calls back |
+| `TIME_MODE` | `serverless` on Vercel, else `persistent` | Override the mode |
+| `TIME_BIND` | `0.0.0.0:8080` | Listen address (self-hosted) |
+| `TIME_DATA_DIR` | `./data` | SQLite database, push keys, backups (self-hosted) |
+| `TIME_WEB_DIR` | `./web` | PWA files (self-hosted) |
+| `TIME_SIGNUP` | `first` | `first` = only the first account; `open` = friends can sign up; `closed` |
+| `TIME_VAPID_SUBJECT` | `mailto:admin@localhost` | Contact address sent to push services |
+| `TIME_BACKUPS` | `7` | Daily backups to keep (self-hosted; 0 disables) |
 | `CRON_SECRET` | derived | Protects `/api/cron/tick` (use it from Vercel Cron or cron-job.org) |
-| `KAIROS_WEBHOOKS_ALLOW_PRIVATE` | `0` | `1` lets webhooks target LAN addresses (self-hosting) |
+| `TIME_WEBHOOKS_ALLOW_PRIVATE` | `0` | `1` lets webhooks target LAN addresses (self-hosting) |
 
 ### 2. Phone (PWA)
 
 Open your server's address on the phone and sign in.
 
 - **Android (Chrome):** menu → *Install app*.
-- **iPhone (Safari):** Share → *Add to Home Screen*, then open Kairos from the home screen
+- **iPhone (Safari):** Share → *Add to Home Screen*, then open time from the home screen
   (iOS only allows push for installed web apps).
 
 Then go to ☰ → Preferences → Notifications → **Push Notifications**.
@@ -195,7 +195,7 @@ Then go to ☰ → Preferences → Notifications → **Push Notifications**.
 cd gnome-extension
 make install          # builds the zip and installs it for your user
 # log out and back in (Wayland), then:
-gnome-extensions enable kairos@cyborgcode.github.io
+gnome-extensions enable time@cyborgcode.github.io
 ```
 
 Open the extension's preferences → **Integrations** → *Sign In…*, enter your server
@@ -209,10 +209,10 @@ slower while the screen is locked). The default shortcuts are
 
 ```bash
 cargo install --path crates/cli
-kairos login --server https://kairos.example.com
-kairos toggle                     # bind to any key
-kairos status --watch --format '{icon} {time}'      # waybar / polybar / tmux
-kairos hook --on start,finish --exec 'notify-send "Kairos" "$KAIROS_EVENT: $KAIROS_PHASE"'
+time-cli login --server https://time.example.com
+time-cli toggle                     # bind to any key
+time-cli status --watch --format '{icon} {time}'      # waybar / polybar / tmux
+time-cli hook --on start,finish --exec 'notify-send "time" "$TIME_EVENT: $TIME_PHASE"'
 ```
 
 ## Offline
@@ -224,7 +224,7 @@ when it comes back:
   (`crates/wasm`, ~190 KB) and runs on the device. Offline, pomodoros end, breaks start,
   sounds play and the break overlay opens exactly on time.
 - The last timer state, settings and lists are cached (browser storage /
-  `~/.cache/kairos-gnome/state.json`), so the apps also open offline.
+  `~/.cache/time-gnome/state.json`), so the apps also open offline.
 - Every change (start, pause, skip, ±1 min, settings…) goes into an outbox
   with the time it happened and is **replayed in order** when the server is reachable.
   Items created offline get temporary ids that are swapped for the real ones.
@@ -262,14 +262,14 @@ Every client uses the same small API, so you can script anything with a device t
 | `POST /api/demo` · `DELETE /api/demo` | Load / remove sample data |
 | `GET /api/stats?from=YYYY-MM-DD&to=…`, `GET /api/stats/summary` | Statistics |
 | `GET /api/export/blocks.csv`, `GET /api/export/all.json` | Your data |
-| `/api/webhooks` | Signed webhooks (`X-Kairos-Signature: sha256=…`) |
+| `/api/webhooks` | Signed webhooks (`X-time-Signature: sha256=…`) |
 
 ## Development
 
 ```bash
 cargo test --workspace                 # engine tests (cycles, 75% rule, Flowtime, expiry, stats…)
-KAIROS_WEB_DIR=web cargo run -p kairos-server
-KAIROS_MODE=serverless cargo run -p kairos-server   # try the Vercel code path locally
+TIME_WEB_DIR=web cargo run -p time-server
+TIME_MODE=serverless cargo run -p time-server   # try the Vercel code path locally
 cargo build --bin main                 # the Vercel function
 cd gnome-extension && make link        # symlink the extension for development
 ```
@@ -286,5 +286,5 @@ The PWA has no build step: edit `web/` and reload. The extension runs on GNOME 4
 
 ## License
 
-GPL-3.0-or-later. Kairos is an independent project, not affiliated with Focus Timer or the
+GPL-3.0-or-later. time is an independent project, not affiliated with Focus Timer or the
 GNOME Foundation; it borrows the design language of libadwaita and Focus Timer's layout.

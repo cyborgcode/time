@@ -138,7 +138,7 @@ function notificationsPage(s) {
   const announce = s.announce_secs > 0;
   return [
     group('Notifications', [pushRow()], {
-      description: 'Kairos keeps time on your server, so it can notify this device even when the app is closed.',
+      description: 'time keeps time on your server, so it can notify this device even when the app is closed.',
     }),
     group('Reminders', [
       switchRow('Announce Time Running Out', announce, (v) => save({ announce_secs: v ? 60 : 0 })),
@@ -156,7 +156,7 @@ function pushRow() {
   if (!supported) {
     return row('Push Notifications', null, {
       subtitle: isIOS() && !isStandalone()
-        ? 'On iPhone: tap Share → “Add to Home Screen”, open Kairos from there, then enable notifications.'
+        ? 'On iPhone: tap Share → “Add to Home Screen”, open time from there, then enable notifications.'
         : 'Not supported by this browser.',
     });
   }
@@ -213,7 +213,7 @@ export async function disablePush() {
 const percent = (v) => `${Math.round(v * 100)}%`;
 
 function soundsPage() {
-  const ambientChange = () => document.dispatchEvent(new Event('kairos:ambient'));
+  const ambientChange = () => document.dispatchEvent(new Event('time:ambient'));
   const preview = (kind, vol, loud) => h('button', { class: 'flat', title: 'Play', 'aria-label': 'Play', onclick: (e) => { e.preventDefault(); sound.unlock(); sound.play(kind(), vol(), { loud }); } }, icon('play'));
   return [
     group(null, [switchRow('Sounds', prefs.sounds, (v) => { prefs.sounds = v; savePrefs(); draw(); }, { subtitle: 'Sound settings apply to this device only' })]),
@@ -247,7 +247,7 @@ function appearancePage() {
       comboRow('Color Scheme', prefs.theme, { system: 'Follow System', light: 'Light', dark: 'Dark' }, (v) => { prefs.theme = v; savePrefs(); applyTheme(); }),
       switchRow('Open in Compact View', prefs.preferCompact, (v) => { prefs.preferCompact = v; savePrefs(); }),
       switchRow('Show Countdown in Window Title', prefs.titleTimer, (v) => { prefs.titleTimer = v; savePrefs(); }),
-      switchRow('Keep Screen On While the Timer Runs', prefs.wakeLock, (v) => { prefs.wakeLock = v; savePrefs(); document.dispatchEvent(new Event('kairos:wakelock')); }),
+      switchRow('Keep Screen On While the Timer Runs', prefs.wakeLock, (v) => { prefs.wakeLock = v; savePrefs(); document.dispatchEvent(new Event('time:wakelock')); }),
     ]),
   ];
 }
@@ -302,22 +302,22 @@ window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); inst
 function installGroup() {
   if (isStandalone()) return null;
   return group('Install', [
-    row('Install Kairos as an App', installPrompt ? h('button', { class: 'suggested', onclick: async () => { await installPrompt.prompt(); installPrompt = null; draw(); } }, 'Install') : null, {
-      subtitle: isIOS() ? 'Safari: Share → Add to Home Screen' : installPrompt ? 'Adds Kairos to your home screen / app launcher' : 'Use your browser menu → “Install app” or “Add to Home screen”',
+    row('Install time as an App', installPrompt ? h('button', { class: 'suggested', onclick: async () => { await installPrompt.prompt(); installPrompt = null; draw(); } }, 'Install') : null, {
+      subtitle: isIOS() ? 'Safari: Share → Add to Home Screen' : installPrompt ? 'Adds time to your home screen / app launcher' : 'Use your browser menu → “Install app” or “Add to Home screen”',
     }),
   ]);
 }
 
 async function connectDevice() {
   const name = h('input', { class: 'text', value: 'Ubuntu laptop', maxlength: 60 });
-  const kind = h('select', { class: 'text' }, h('option', { value: 'gnome' }, 'GNOME Shell extension'), h('option', { value: 'cli' }, 'kairos command line'), h('option', { value: 'other' }, 'Script / other'));
+  const kind = h('select', { class: 'text' }, h('option', { value: 'gnome' }, 'GNOME Shell extension'), h('option', { value: 'cli' }, 'time command line'), h('option', { value: 'other' }, 'Script / other'));
   const r = await dialog('Connect a Device', h('div', { class: 'stack' }, name, kind), [{ label: 'Create Token', style: 'suggested', value: () => ({ name: name.value, kind: kind.value }) }]);
   if (!r) return;
   const { token } = await api.post('/api/devices', r);
   const server = location.origin;
   const how = r.kind === 'gnome'
-    ? h('ol', { style: { margin: 0, paddingLeft: '20px' } }, h('li', {}, 'Open Extensions → Kairos Focus Timer → Settings → Integrations.'), h('li', {}, 'Paste the server address and the token.'))
-    : r.kind === 'cli' ? h('pre', {}, `kairos login --server ${server} --token ${token}`)
+    ? h('ol', { style: { margin: 0, paddingLeft: '20px' } }, h('li', {}, 'Open Extensions → time Focus Timer → Settings → Integrations.'), h('li', {}, 'Paste the server address and the token.'))
+    : r.kind === 'cli' ? h('pre', {}, `time-cli login --server ${server} --token ${token}`)
       : h('pre', {}, `curl -X POST -H "Authorization: Bearer ${token}" \\\n  ${server}/api/timer/toggle`);
   await dialog('Device Token', h('div', { class: 'stack' },
     h('p', { class: 'caption' }, 'Copy it now — it is shown only once. Anyone with this token can control your timer.'),
@@ -338,12 +338,12 @@ async function automationPage() {
       h('button', { onclick: async () => { const r = await api.post(`/api/webhooks/${w.id}/test`); toast(r.error ? `Failed: ${r.error}` : `Answered HTTP ${r.status}`); } }, 'Test'),
       iconButton('trash', 'Delete', async () => { await api.del(`/api/webhooks/${w.id}`); draw(); }),
     ], { subtitle: `On: ${w.events.join(', ')}` })) : [row('No webhooks yet', null, { subtitle: 'Run your own actions when the timer changes.' })], {
-      description: 'Kairos POSTs a signed JSON payload to these URLs on timer events — e.g. set Discord / Slack status, dim smart lights, log to Notion or Google Sheets.',
+      description: 'time POSTs a signed JSON payload to these URLs on timer events — e.g. set Discord / Slack status, dim smart lights, log to Notion or Google Sheets.',
       suffix: h('button', { onclick: addWebhook }, 'Add…'),
     }),
     group('Local Commands', [row('Run shell commands on events', null, {
-      subtitle: h('code', {}, "kairos hook --on start,finish --exec 'notify-send \"$KAIROS_EVENT\" \"$KAIROS_PHASE\"'"),
-    })], { description: 'With the kairos command line on your computer.' }),
+      subtitle: h('code', {}, "time-cli hook --on start,finish --exec 'notify-send \"$TIME_EVENT\" \"$TIME_PHASE\"'"),
+    })], { description: 'With the time command line on your computer.' }),
   ];
 }
 
@@ -356,7 +356,7 @@ async function addWebhook() {
   if (!r) return;
   try {
     const w = await api.post('/api/webhooks', r);
-    await dialog('Webhook Secret', h('div', { class: 'stack' }, h('p', { class: 'caption' }, 'Verify requests with an HMAC-SHA256 of the body (header X-Kairos-Signature).'), copyRow('Secret', w.secret)),
+    await dialog('Webhook Secret', h('div', { class: 'stack' }, h('p', { class: 'caption' }, 'Verify requests with an HMAC-SHA256 of the body (header X-time-Signature).'), copyRow('Secret', w.secret)),
       [{ label: 'Done', style: 'suggested', value: () => true }]);
     draw();
   } catch (e) {
@@ -378,7 +378,7 @@ function accountPage() {
       row('Remove Sample Data', icon('next'), { subtitle: 'Your own sessions are kept', onclick: removeSample }),
     ]),
     group(null, [row(h('span', { style: { color: 'var(--destructive)', fontWeight: 700 } }, 'Sign Out'), null, { onclick: signOut })]),
-    h('p', { class: 'caption center' }, `Kairos ${store.config?.version || ''} — your data lives on your own server.`),
+    h('p', { class: 'caption center' }, `time ${store.config?.version || ''} — your data lives on your own server.`),
   ];
 }
 

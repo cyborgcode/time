@@ -1,4 +1,4 @@
-{$KAIROS_DOMAIN} {
+{$TIME_DOMAIN} {
 	encode zstd gzip
-	reverse_proxy kairos:8080
+	reverse_proxy time:8080
 }

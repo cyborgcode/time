@@ -29,7 +29,7 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
 pub fn new_token() -> String {
     let mut bytes = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut bytes);
-    format!("kai_{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+    format!("time_{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
 }
 
 pub fn hash_token(token: &str) -> String {

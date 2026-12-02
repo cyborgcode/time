@@ -1,4 +1,4 @@
-// The Kairos timer engine (Rust, compiled to WebAssembly) running on this
+// The time timer engine (Rust, compiled to WebAssembly) running on this
 // device: offline, the timer behaves exactly as it does on the server.
 // The same loader logic is used by the GNOME extension.
 
@@ -12,7 +12,7 @@ export class Engine {
     this.seed = (BigInt(seed[0]) << 32n | BigInt(seed[1])).toString();
   }
 
-  static async load(url = '/kairos.wasm') {
+  static async load(url = '/time.wasm') {
     const res = await fetch(url);
     const { instance } = await WebAssembly.instantiate(await res.arrayBuffer(), {});
     return new Engine(instance.exports);

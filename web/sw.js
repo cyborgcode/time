@@ -1,7 +1,7 @@
-// Kairos service worker: offline app shell + push notifications whose
+// time service worker: offline app shell + push notifications whose
 // buttons ("Start break", "Skip", "+5 min") work without opening the app.
 
-const VERSION = 'kairos-v28';
+const VERSION = 'time-v28';
 const SHELL = [
   '/',
   '/index.html',
@@ -10,7 +10,7 @@ const SHELL = [
   '/js/app.js',
   '/js/api.js',
   '/js/engine.js',
-  '/kairos.wasm',
+  '/time.wasm',
   '/js/ctx.js',
   '/js/ui.js',
   '/js/sound.js',
@@ -70,12 +70,12 @@ self.addEventListener('push', (event) => {
   try {
     data = event.data ? event.data.json() : {};
   } catch {
-    data = { title: 'Kairos', body: event.data?.text() || '' };
+    data = { title: 'time', body: event.data?.text() || '' };
   }
   const isAndroid = /Android/i.test(self.navigator.userAgent);
   const options = {
     body: data.body || '',
-    tag: data.tag || 'kairos',
+    tag: data.tag || 'time',
     renotify: true,
     icon: '/icons/icon-192.png',
     badge: '/icons/badge-96.png',
@@ -86,7 +86,7 @@ self.addEventListener('push', (event) => {
     data: { kind: data.kind },
     timestamp: Date.now(),
   };
-  event.waitUntil(self.registration.showNotification(data.title || 'Kairos', options));
+  event.waitUntil(self.registration.showNotification(data.title || 'time', options));
 });
 
 const ACTIONS = {
@@ -135,7 +135,7 @@ async function runAction(cmd) {
 
 function getToken() {
   return new Promise((resolve) => {
-    const req = indexedDB.open('kairos', 1);
+    const req = indexedDB.open('time', 1);
     req.onupgradeneeded = () => req.result.createObjectStore('kv');
     req.onerror = () => resolve(null);
     req.onsuccess = () => {

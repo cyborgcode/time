@@ -1,6 +1,6 @@
 // Preferences window in the Focus Timer layout: a sidebar of pages
 // (Timer, Notifications, Sounds, Appearance, Keyboard Shortcuts,
-// Integrations, Automation). Timer settings live on the Kairos server and are
+// Integrations, Automation). Timer settings live on the time server and are
 // shared by all devices; everything else is stored locally in GSettings.
 
 import Adw from 'gi://Adw';
@@ -11,7 +11,7 @@ import Gtk from 'gi://Gtk';
 
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
-import {KairosClient, formatDuration} from './client.js';
+import {TimeClient, formatDuration} from './client.js';
 
 const PAGES = [
     ['timer', 'Timer', 'alarm-symbolic'],
@@ -25,11 +25,11 @@ const PAGES = [
 
 const SOUNDS = [['bell', 'Bell'], ['chime', 'Chime'], ['gong', 'Soft Gong'], ['none', 'None']];
 
-export default class KairosPreferences extends ExtensionPreferences {
+export default class TimePreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         this._window = window;
         this._settings = this.getSettings();
-        this._client = new KairosClient({userAgent: 'kairos-gnome-prefs', live: false});
+        this._client = new TimeClient({userAgent: 'time-gnome-prefs', live: false});
         this._client.configure(this._settings.get_string('server-url'), this._settings.get_string('token'));
         this._client.disconnect(); // REST only in the preferences window
         this._server = null;
@@ -135,7 +135,7 @@ export default class KairosPreferences extends ExtensionPreferences {
         try {
             this._window.add_toast(new Adw.Toast({title: text}));
         } catch {
-            log(`kairos prefs: ${text}`);
+            log(`time prefs: ${text}`);
         }
     }
 
@@ -158,7 +158,7 @@ export default class KairosPreferences extends ExtensionPreferences {
         if (!this._server) {
             const group = this._group(page, 'Session');
             const row = new Adw.ActionRow({
-                title: this._client.configured ? 'Could not reach your Kairos server' : 'Connect to your Kairos server',
+                title: this._client.configured ? 'Could not reach your time server' : 'Connect to your time server',
                 subtitle: this._serverError ?? 'Timer settings are stored on the server and shared by all your devices.',
             });
             const button = new Gtk.Button({label: 'Integrations', valign: Gtk.Align.CENTER});
@@ -277,8 +277,8 @@ export default class KairosPreferences extends ExtensionPreferences {
         focus.add(this._soundRow('focus-end-sound'));
         const brk = this._group(sounds, 'Break Finished');
         brk.add(this._soundRow('break-end-sound'));
-        const bg = this._group(sounds, 'Background Sound', 'Brown noise, rain and ticking play in the Kairos web app (Preferences → Sounds).');
-        const open = new Adw.ActionRow({title: 'Open Kairos', activatable: true});
+        const bg = this._group(sounds, 'Background Sound', 'Brown noise, rain and ticking play in the time web app (Preferences → Sounds).');
+        const open = new Adw.ActionRow({title: 'Open time', activatable: true});
         open.add_suffix(new Gtk.Image({icon_name: 'adw-external-link-symbolic'}));
         open.connect('activated', () => this._openWeb('#/preferences/sounds'));
         bg.add(open);
@@ -387,7 +387,7 @@ export default class KairosPreferences extends ExtensionPreferences {
     _fillIntegrationsPage() {
         const page = this._pages.integrations;
         this._clear(page);
-        const server = this._group(page, 'Kairos Server', 'The timer runs on your server, so it keeps going when this computer is off.');
+        const server = this._group(page, 'time Server', 'The timer runs on your server, so it keeps going when this computer is off.');
         const url = new Adw.EntryRow({title: 'Server Address', text: this._settings.get_string('server-url'), show_apply_button: true});
         url.connect('apply', () => {
             this._settings.set_string('server-url', url.text.trim().replace(/\/+$/, ''));
@@ -429,7 +429,7 @@ export default class KairosPreferences extends ExtensionPreferences {
         activity.add(this._switchRow('Start Pomodoro on Activity', 'After a break, start as soon as you touch the keyboard or mouse', 'start-on-activity'));
 
         const apps = this._group(page, 'Other Devices');
-        const web = new Adw.ActionRow({title: 'Phone and Browser', subtitle: 'Install the Kairos web app on your phone for notifications when the laptop is closed', activatable: true});
+        const web = new Adw.ActionRow({title: 'Phone and Browser', subtitle: 'Install the time web app on your phone for notifications when the laptop is closed', activatable: true});
         web.add_suffix(new Gtk.Image({icon_name: 'adw-external-link-symbolic'}));
         web.connect('activated', () => this._openWeb('#/timer'));
         apps.add(web);
@@ -482,14 +482,14 @@ export default class KairosPreferences extends ExtensionPreferences {
 
     _fillAutomationPage() {
         const page = this._pages.automation;
-        const hooks = this._group(page, 'Webhooks', 'Kairos can POST a signed JSON payload to any URL when the timer changes — set your chat status, dim the lights, log sessions to a spreadsheet.');
-        const open = new Adw.ActionRow({title: 'Manage Webhooks', subtitle: 'In the Kairos web app', activatable: true});
+        const hooks = this._group(page, 'Webhooks', 'time can POST a signed JSON payload to any URL when the timer changes — set your chat status, dim the lights, log sessions to a spreadsheet.');
+        const open = new Adw.ActionRow({title: 'Manage Webhooks', subtitle: 'In the time web app', activatable: true});
         open.add_suffix(new Gtk.Image({icon_name: 'adw-external-link-symbolic'}));
         open.connect('activated', () => this._openWeb('#/preferences/automation'));
         hooks.add(open);
-        const cli = this._group(page, 'Shell Commands', 'Run local commands on timer events with the kairos command line:');
+        const cli = this._group(page, 'Shell Commands', 'Run local commands on timer events with the time command line:');
         const example = new Gtk.Label({
-            label: "kairos hook --on start,finish \\\n  --exec 'notify-send \"$KAIROS_EVENT\" \"$KAIROS_PHASE\"'",
+            label: "time-cli hook --on start,finish \\\n  --exec 'notify-send \"$TIME_EVENT\" \"$TIME_PHASE\"'",
             selectable: true,
             xalign: 0,
             css_classes: ['monospace', 'card'],

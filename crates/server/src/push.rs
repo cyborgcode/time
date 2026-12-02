@@ -62,7 +62,7 @@ impl Push {
     /// A stable secret derived from the private key (used to sign wake-up URLs).
     pub fn derived_secret(&self) -> String {
         use sha2::{Digest, Sha256};
-        hex::encode(Sha256::digest([b"kairos-tick:".as_slice(), &self.key.to_bytes()].concat()))[..32].to_string()
+        hex::encode(Sha256::digest([b"time-tick:".as_slice(), &self.key.to_bytes()].concat()))[..32].to_string()
     }
 
     /// Send to every subscription of a user. Dead subscriptions are removed.

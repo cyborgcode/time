@@ -1,4 +1,4 @@
-//! Kairos on Vercel: the whole API as one Rust function.
+//! time on Vercel: the whole API as one Rust function.
 //!
 //! `vercel.json` rewrites every `/api/*` request here and Vercel serves the
 //! PWA in `web/` as static files. State lives in Turso; devices poll
@@ -22,7 +22,7 @@ use vercel_runtime::{run, AppState, Error, ResponseBody};
 async fn main() -> Result<(), Error> {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "kairos_server=info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "time_server=info".into()),
         )
         .try_init();
 
@@ -30,7 +30,7 @@ async fn main() -> Result<(), Error> {
         Ok(app) => app,
         // Misconfigured project: explain what's missing instead of crashing.
         Err(e) => {
-            let message = format!("Kairos is not configured yet: {e:#}");
+            let message = format!("time is not configured yet: {e:#}");
             eprintln!("{message}");
             Router::new().fallback(move || {
                 let message = message.clone();
@@ -40,18 +40,18 @@ async fn main() -> Result<(), Error> {
     }
     .layer(middleware::from_fn(restore_path));
 
-    run(KairosService { router: app }).await
+    run(TimeService { router: app }).await
 }
 
 /// Like vercel_runtime's axum adapter, but it keeps the per-request handle to
 /// `wait_until`, so bookkeeping (block records, push, webhooks) can finish
 /// after the reply is sent.
 #[derive(Clone)]
-struct KairosService {
+struct TimeService {
     router: Router,
 }
 
-impl tower::Service<(AppState, vercel_runtime::Request)> for KairosService {
+impl tower::Service<(AppState, vercel_runtime::Request)> for TimeService {
     type Response = hyper_response::Response;
     type Error = Error;
     type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
@@ -66,8 +66,8 @@ impl tower::Service<(AppState, vercel_runtime::Request)> for KairosService {
             let (parts, body) = req.into_parts();
             let bytes = http_body_util::BodyExt::collect(body).await.map_err(|e| Box::new(e) as Error)?.to_bytes();
             let req = axum::http::Request::from_parts(parts, axum::body::Body::from(bytes));
-            let background: kairos_server::Background = Arc::new(move |work| state.wait_until(work));
-            let response = kairos_server::BACKGROUND
+            let background: time_server::Background = Arc::new(move |work| state.wait_until(work));
+            let response = time_server::BACKGROUND
                 .scope(background, tower::ServiceExt::oneshot(router, req))
                 .await
                 .unwrap_or_else(|never| match never {});
@@ -81,9 +81,9 @@ mod hyper_response {
 }
 
 async fn build() -> anyhow_like::Result<Router> {
-    let config = kairos_server::Config::from_env().map_err(anyhow_like::wrap)?;
-    let state = kairos_server::build_state(&config).await.map_err(anyhow_like::wrap)?;
-    Ok(kairos_server::api_router(state))
+    let config = time_server::Config::from_env().map_err(anyhow_like::wrap)?;
+    let state = time_server::build_state(&config).await.map_err(anyhow_like::wrap)?;
+    Ok(time_server::api_router(state))
 }
 
 /// `vercel.json` rewrites `/api/<path>` to `/api/main?__path=<path>`; put the

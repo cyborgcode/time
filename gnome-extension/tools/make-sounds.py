@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Synthesize the extension's alert sounds (no third-party audio, no licenses).
 
-Usage: python3 tools/make-sounds.py kairos@cyborgcode.github.io/sounds
+Usage: python3 tools/make-sounds.py time@cyborgcode.github.io/sounds
 """
 import math
 import struct

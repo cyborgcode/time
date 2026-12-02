@@ -1,6 +1,6 @@
-// Kairos Focus Timer — GNOME Shell extension.
+// time Focus Timer — GNOME Shell extension.
 //
-// The timer itself runs on your Kairos server; this extension mirrors it in
+// The timer itself runs on your time server; this extension mirrors it in
 // the top bar and adds the desktop integrations: notifications and sounds,
 // the break overlay, Do Not Disturb while focusing, pausing on screen lock or
 // when you walk away, starting on activity and global shortcuts.
@@ -14,8 +14,8 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-import {KairosClient, timing, formatDuration} from './client.js';
-import {KairosIndicator} from './indicator.js';
+import {TimeClient, timing, formatDuration} from './client.js';
+import {TimeIndicator} from './indicator.js';
 import {BreakOverlay} from './overlay.js';
 
 const TITLES = {pomodoro: 'Pomodoro', short_break: 'Short break', long_break: 'Long break'};
@@ -25,13 +25,14 @@ const SHORTCUTS = {
     'shortcut-stop': ext => ext.command({action: 'stop'}),
 };
 
-export default class KairosExtension extends Extension {
+export default class TimeExtension extends Extension {
     enable() {
         this._settings = this.getSettings();
+        this._adoptOldSettings();
         this._signals = [];
-        this.client = new KairosClient({
-            userAgent: `kairos-gnome/${this.metadata['version-name'] ?? '0'}`,
-            enginePath: `${this.path}/kairos.wasm`,
+        this.client = new TimeClient({
+            userAgent: `time-gnome/${this.metadata['version-name'] ?? '0'}`,
+            enginePath: `${this.path}/time.wasm`,
         });
         this._idleMonitor = global.backend.get_core_idle_monitor();
         this._idleWatch = 0;
@@ -43,14 +44,14 @@ export default class KairosExtension extends Extension {
         this._source = null;
         this._notification = null;
 
-        this._indicator = new KairosIndicator(this);
+        this._indicator = new TimeIndicator(this);
         Main.panel.addToStatusArea(this.uuid, this._indicator);
         this._overlay = new BreakOverlay(this);
 
         this.client.on('state', (snap, prev, events) => this._onState(snap, prev, events));
         this.client.on('online', () => this._indicator.update());
         this.client.on('queued', () => this._indicator.update());
-        this.client.on('unauthorized', () => this._notify('Kairos needs to sign in again', 'Your device token was rejected. Open the preferences to reconnect.', [['Preferences', () => this.openPreferences()]]));
+        this.client.on('unauthorized', () => this._notify('time needs to sign in again', 'Your device token was rejected. Open the preferences to reconnect.', [['Preferences', () => this.openPreferences()]]));
         this.client.on('goal', streak => this._notify('Daily goal reached', streak > 1 ? `${streak} days in a row — keep going!` : 'Great work today!'));
 
         const connect = (obj, signal, fn) => this._signals.push([obj, obj.connect(signal, fn)]);
@@ -121,8 +122,34 @@ export default class KairosExtension extends Extension {
             // Works offline too: shown now, synced when the server is reachable.
             return await this.client.command(cmd);
         } catch (e) {
-            this._notify('Kairos refused that', e.message);
+            this._notify('time refused that', e.message);
             return null;
+        }
+    }
+
+    // The extension used to be called Kairos: bring its settings (server,
+    // token, shortcuts…) over once. Applying them reconnects by itself.
+    _adoptOldSettings() {
+        if (this._settings.get_string('server-url'))
+            return;
+        const oldPath = '/org/gnome/shell/extensions/kairos/';
+        try {
+            const dump = Gio.Subprocess.new(['dconf', 'dump', oldPath], Gio.SubprocessFlags.STDOUT_PIPE);
+            dump.communicate_utf8_async(null, null, (proc, res) => {
+                try {
+                    const [, out] = proc.communicate_utf8_finish(res);
+                    if (!out?.trim())
+                        return;
+                    const load = Gio.Subprocess.new(['dconf', 'load', '/org/gnome/shell/extensions/time/'], Gio.SubprocessFlags.STDIN_PIPE);
+                    load.communicate_utf8_async(out, null, () => {
+                        Gio.Subprocess.new(['dconf', 'reset', '-f', oldPath], Gio.SubprocessFlags.NONE);
+                    });
+                } catch (e) {
+                    logError(e, 'time: adopting old settings');
+                }
+            });
+        } catch (e) {
+            // No dconf tool: nothing to adopt.
         }
     }
 
@@ -139,7 +166,7 @@ export default class KairosExtension extends Extension {
         try {
             Gio.AppInfo.launch_default_for_uri(`${url.replace(/\/+$/, '')}/${hash}`, global.create_app_launch_context(0, -1));
         } catch (e) {
-            logError(e, 'kairos: open web app');
+            logError(e, 'time: open web app');
         }
     }
 
@@ -212,7 +239,7 @@ export default class KairosExtension extends Extension {
 
     _getSource() {
         if (!this._source) {
-            this._source = new MessageTray.Source({title: 'Kairos', icon: this.icon('kairos-symbolic')});
+            this._source = new MessageTray.Source({title: 'time', icon: this.icon('time-symbolic')});
             this._source.connect('destroy', () => {
                 this._source = null;
             });
@@ -243,7 +270,7 @@ export default class KairosExtension extends Extension {
                 this._notification = n;
                 source.addNotification(n);
             } catch (e) {
-                logError(e, 'kairos: notification');
+                logError(e, 'time: notification');
             }
             return GLib.SOURCE_REMOVE;
         });
@@ -259,9 +286,9 @@ export default class KairosExtension extends Extension {
         if (!file.query_exists(null))
             return;
         try {
-            global.display.get_sound_player().play_from_file(file, 'Kairos', null);
+            global.display.get_sound_player().play_from_file(file, 'time', null);
         } catch (e) {
-            logError(e, 'kairos: sound');
+            logError(e, 'time: sound');
         }
     }
 

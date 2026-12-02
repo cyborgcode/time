@@ -1,6 +1,6 @@
 //! Outgoing webhooks: POST a JSON payload to user-configured URLs on timer
 //! events (the cloud equivalent of Focus Timer's "custom actions").
-//! Each request is signed: `X-Kairos-Signature: sha256=<hex hmac of body>`.
+//! Each request is signed: `X-time-Signature: sha256=<hex hmac of body>`.
 
 use hmac::{Hmac, Mac};
 use serde_json::Value;
@@ -19,7 +19,7 @@ pub fn sign(secret: &str, body: &[u8]) -> String {
 }
 
 /// Reject obviously internal targets so a shared server can't be used to probe
-/// its own network. (Self-hosters can opt out with KAIROS_WEBHOOKS_ALLOW_PRIVATE=1.)
+/// its own network. (Self-hosters can opt out with TIME_WEBHOOKS_ALLOW_PRIVATE=1.)
 pub fn validate_url(url: &str, allow_private: bool) -> Result<(), String> {
     let parsed = reqwest::Url::parse(url).map_err(|e| format!("invalid url: {e}"))?;
     if !matches!(parsed.scheme(), "http" | "https") {
@@ -56,9 +56,9 @@ pub async fn deliver(http: &reqwest::Client, hook: &Webhook, payload: &Value) ->
     let resp = http
         .post(&hook.url)
         .header("Content-Type", "application/json")
-        .header("User-Agent", concat!("kairos-webhook/", env!("CARGO_PKG_VERSION")))
-        .header("X-Kairos-Event", payload.get("event").and_then(|v| v.as_str()).unwrap_or(""))
-        .header("X-Kairos-Signature", sign(&hook.secret, &body))
+        .header("User-Agent", concat!("time-webhook/", env!("CARGO_PKG_VERSION")))
+        .header("X-time-Event", payload.get("event").and_then(|v| v.as_str()).unwrap_or(""))
+        .header("X-time-Signature", sign(&hook.secret, &body))
         .body(body)
         .timeout(std::time::Duration::from_secs(8))
         .send()

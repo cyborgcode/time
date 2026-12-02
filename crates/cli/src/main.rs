@@ -1,22 +1,22 @@
-//! `kairos` — command line for the Kairos focus timer.
+//! `time-cli` — command line for the time focus timer.
 //!
-//!   kairos login --server https://kairos.example.com
-//!   kairos toggle | start [long_break] | pause | resume | skip | stop | reset
-//!   kairos extend 5 | rewind 2
-//!   kairos status --format '{icon} {time}' --watch     (waybar / polybar)
-//!   kairos hook --on start,finish --exec 'notify-send "$KAIROS_EVENT"'
+//!   time-cli login --server https://time.example.com
+//!   time-cli toggle | start [long_break] | pause | resume | skip | stop | reset
+//!   time-cli extend 5 | rewind 2
+//!   time-cli status --format '{icon} {time}' --watch     (waybar / polybar)
+//!   time-cli hook --on start,finish --exec 'notify-send "$TIME_EVENT"'
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
-use kairos_core::{Phase, Status, TimerState, MINUTE};
+use time_engine::{Phase, Status, TimerState, MINUTE};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 #[derive(Parser)]
-#[command(name = "kairos", version, about = "Control your Kairos focus timer from the terminal")]
+#[command(name = "time-cli", version, about = "Control your time focus timer from the terminal")]
 struct Cli {
     #[command(subcommand)]
     command: Cmd,
@@ -24,7 +24,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Connect this computer to your Kairos server.
+    /// Connect this computer to your time server.
     Login {
         #[arg(long)]
         server: String,
@@ -80,7 +80,7 @@ enum Cmd {
     Watch,
     /// Run a shell command on timer events (start, pause, resume, stop, skip,
     /// finish, waiting, about_to_end, session_completed, reset, expire, change, *).
-    /// The command gets KAIROS_EVENT, KAIROS_PHASE, KAIROS_STATUS, KAIROS_REMAINING and KAIROS_JSON.
+    /// The command gets TIME_EVENT, TIME_PHASE, TIME_STATUS, TIME_REMAINING and TIME_JSON.
     Hook {
         #[arg(long, value_delimiter = ',', default_value = "*")]
         on: Vec<String>,
@@ -100,15 +100,20 @@ fn config_path() -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("kairos").join("config.json")
+    base.join("time-cli").join("config.json")
+}
+
+/// The app used to be called Kairos: read its config if there's no new one yet.
+fn legacy_config_path() -> PathBuf {
+    config_path().parent().and_then(|p| p.parent()).map(|b| b.join("kairos").join("config.json")).unwrap_or_default()
 }
 
 fn load_config() -> Result<Config, String> {
-    if let (Ok(server), Ok(token)) = (std::env::var("KAIROS_SERVER"), std::env::var("KAIROS_TOKEN")) {
+    if let (Ok(server), Ok(token)) = (std::env::var("TIME_SERVER"), std::env::var("TIME_TOKEN")) {
         return Ok(Config { server, token });
     }
     let path = config_path();
-    let text = std::fs::read_to_string(&path).map_err(|_| "not logged in — run `kairos login --server <url>`".to_string())?;
+    let text = std::fs::read_to_string(&path).or_else(|_| std::fs::read_to_string(legacy_config_path())).map_err(|_| "not logged in — run `time-cli login --server <url>`".to_string())?;
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -133,7 +138,7 @@ impl Api {
     fn new(cfg: Config) -> Api {
         let agent = ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(15))
-            .user_agent(concat!("kairos-cli/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("time-cli/", env!("CARGO_PKG_VERSION")))
             .build();
         Api { cfg, agent }
     }
@@ -153,7 +158,7 @@ impl Api {
             Ok(r) => r.into_json().map_err(|e| e.to_string()),
             Err(ureq::Error::Status(code, r)) => {
                 let msg = r.into_json::<Value>().ok().and_then(|v| v["error"].as_str().map(String::from)).unwrap_or_default();
-                Err(if code == 401 { "token rejected — run `kairos login` again".into() } else { format!("HTTP {code}: {msg}") })
+                Err(if code == 401 { "token rejected — run `time-cli login` again".into() } else { format!("HTTP {code}: {msg}") })
             }
             Err(e) => Err(format!("cannot reach {}: {e}", self.cfg.server)),
         }
@@ -305,7 +310,7 @@ fn poll_forever(cfg: &Config, mut on_message: impl FnMut(&Value)) -> ! {
                 }
                 prev = Some(snap);
             }
-            Err(e) => eprintln!("kairos: {e}, retrying…"),
+            Err(e) => eprintln!("time-cli: {e}, retrying…"),
         }
         std::thread::sleep(wait);
     }
@@ -335,13 +340,13 @@ fn follow(cfg: &Config, mut on_message: impl FnMut(&Value)) -> ! {
                         }
                         Ok(_) => {}
                         Err(e) => {
-                            eprintln!("kairos: connection lost ({e}), reconnecting…");
+                            eprintln!("time-cli: connection lost ({e}), reconnecting…");
                             break;
                         }
                     }
                 }
             }
-            Err(e) => eprintln!("kairos: cannot connect ({e}), retrying in {delay}s"),
+            Err(e) => eprintln!("time-cli: cannot connect ({e}), retrying in {delay}s"),
         }
         std::thread::sleep(Duration::from_secs(delay));
         delay = (delay * 2).min(60);
@@ -437,7 +442,7 @@ fn run(cli: Cli) -> Result<(), String> {
             loop {
                 let line = match &*shared.lock().expect("lock") {
                     Some((snap, off)) => render(snap, *off, &format, &names),
-                    None => "Kairos offline".into(),
+                    None => "time offline".into(),
                 };
                 if line != last {
                     // Exit quietly when the reader (a status bar, `head`) goes away.
@@ -515,7 +520,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Cmd::Hook { on, exec } => {
             let cfg = load_config()?;
             let wanted: Vec<String> = on.into_iter().map(|s| s.trim().to_string()).collect();
-            eprintln!("kairos: running `{exec}` on {}", wanted.join(", "));
+            eprintln!("time-cli: running `{exec}` on {}", wanted.join(", "));
             follow(&cfg, |msg| {
                 if msg["type"] != "state" {
                     return;
@@ -529,14 +534,14 @@ fn run(cli: Cli) -> Result<(), String> {
                     let status = std::process::Command::new("sh")
                         .arg("-c")
                         .arg(&exec)
-                        .env("KAIROS_EVENT", &name)
-                        .env("KAIROS_PHASE", ev["phase"].as_str().or(ev["next"].as_str()).or(snap["state"]["phase"].as_str()).unwrap_or(""))
-                        .env("KAIROS_STATUS", snap["state"]["status"].as_str().unwrap_or(""))
-                        .env("KAIROS_REMAINING", (snap["remaining_ms"].as_i64().unwrap_or(0) / 1000).to_string())
-                        .env("KAIROS_JSON", json!({ "event": name, "data": ev, "snapshot": snap }).to_string())
+                        .env("TIME_EVENT", &name)
+                        .env("TIME_PHASE", ev["phase"].as_str().or(ev["next"].as_str()).or(snap["state"]["phase"].as_str()).unwrap_or(""))
+                        .env("TIME_STATUS", snap["state"]["status"].as_str().unwrap_or(""))
+                        .env("TIME_REMAINING", (snap["remaining_ms"].as_i64().unwrap_or(0) / 1000).to_string())
+                        .env("TIME_JSON", json!({ "event": name, "data": ev, "snapshot": snap }).to_string())
                         .status();
                     if let Err(e) = status {
-                        eprintln!("kairos: hook failed: {e}");
+                        eprintln!("time-cli: hook failed: {e}");
                     }
                 }
             });
@@ -555,7 +560,7 @@ fn prompt(label: &str) -> Result<String, String> {
 
 fn main() {
     if let Err(e) = run(Cli::parse()) {
-        eprintln!("kairos: {e}");
+        eprintln!("time-cli: {e}");
         std::process::exit(1);
     }
 }

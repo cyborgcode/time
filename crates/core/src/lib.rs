@@ -1,4 +1,4 @@
-//! Kairos core: the timer engine shared by the server and the CLI.
+//! time core: the timer engine shared by the server and the CLI.
 
 pub mod engine;
 pub mod model;

@@ -1,0 +1,25 @@
+# systemd unit for running time without Docker.
+#   sudo useradd --system --home /var/lib/time time
+#   sudo cp target/release/time-server /usr/local/bin/ && sudo cp -r web /usr/local/share/time-web
+#   sudo cp deploy/time-server.service /etc/systemd/system/ && sudo systemctl enable --now time-server
+[Unit]
+Description=time focus timer sync server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=time
+Environment=TIME_BIND=127.0.0.1:8080
+Environment=TIME_DATA_DIR=/var/lib/time
+Environment=TIME_WEB_DIR=/usr/local/share/time-web
+Environment=TIME_SIGNUP=first
+StateDirectory=time
+ExecStart=/usr/local/bin/time-server
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

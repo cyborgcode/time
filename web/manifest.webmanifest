@@ -1,6 +1,6 @@
 {
-  "name": "Kairos — Focus Timer",
-  "short_name": "Kairos",
+  "name": "time — Focus Timer",
+  "short_name": "time",
   "description": "A cloud-synced Pomodoro, Flowtime and Infinite timer for students, with stats and streaks.",
   "id": "/",
   "start_url": "/#/timer",
