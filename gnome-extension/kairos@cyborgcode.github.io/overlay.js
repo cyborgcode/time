@@ -70,8 +70,13 @@ export class BreakOverlay {
             width: monitor.width,
             height: monitor.height,
         });
+        // In a BinLayout a child's alignment only counts if it may expand:
+        // without x/y_expand both groups were centred, so the lock and close
+        // buttons landed on top of the countdown.
         const center = new St.BoxLayout({
             vertical: true,
+            x_expand: true,
+            y_expand: true,
             x_align: Clutter.ActorAlign.CENTER,
             y_align: Clutter.ActorAlign.CENTER,
             style_class: 'kairos-overlay-center',
@@ -83,6 +88,8 @@ export class BreakOverlay {
 
         const actions = new St.BoxLayout({
             style_class: 'kairos-overlay-actions',
+            x_expand: true,
+            y_expand: true,
             x_align: Clutter.ActorAlign.END,
             y_align: Clutter.ActorAlign.START,
         });
