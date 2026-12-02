@@ -6,7 +6,7 @@ const dir = process.argv[2];
 (async () => {
   const browser = await chromium.launch();
   const page = await browser.newPage({ deviceScaleFactor: 1 });
-  const jobs = [['icon-light.svg', 'icon-192.png', 192], ['icon-light.svg', 'icon-512.png', 512], ['apple-touch.svg', 'apple-touch-icon.png', 180], ['apple-touch-dark.svg', 'apple-touch-icon-dark.png', 180], ['maskable.svg', 'maskable-512.png', 512], ['badge.svg', 'badge-96.png', 96]];
+  const jobs = [['icon-dark.svg', 'icon-192.png', 192], ['icon-dark.svg', 'icon-512.png', 512], ['apple-touch.svg', 'apple-touch-icon.png', 180], ['apple-touch-dark.svg', 'apple-touch-icon-dark.png', 180], ['maskable.svg', 'maskable-512.png', 512], ['badge.svg', 'badge-96.png', 96]];
   for (const [src, out, size] of jobs) {
     const svg = fs.readFileSync(`${dir}/${src}`, 'utf8');
     await page.setViewportSize({ width: size, height: size });

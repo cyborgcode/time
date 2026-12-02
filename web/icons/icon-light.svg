@@ -1,15 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="face" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e6e6ea"/><stop offset="1" stop-color="#d3d3d8"/></linearGradient>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e6e6ea"/><stop offset="1" stop-color="#d3d3d8"/></linearGradient>
+    <linearGradient id="metal" gradientUnits="userSpaceOnUse" x1="0" y1="224" x2="0" y2="878"><stop offset="0" stop-color="#4a4653"/><stop offset="1" stop-color="#2c2932"/></linearGradient>
+    <linearGradient id="cap" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a4653"/><stop offset="1" stop-color="#2c2932"/></linearGradient>
+    <linearGradient id="hand" gradientUnits="userSpaceOnUse" x1="0" y1="309" x2="0" y2="590.5"><stop offset="0" stop-color="#f99a0e"/><stop offset="1" stop-color="#ea7404"/></linearGradient>
   </defs>
-  <rect x="40" y="54" width="432" height="422" rx="96" fill="#a8a7ad"/>
-  <rect x="40" y="36" width="432" height="422" rx="96" fill="url(#face)"/>
-  <g transform="translate(256 247.5) scale(0.9200) translate(-256 -247.5)">
-    <rect x="223" y="70" width="66" height="34" rx="13" fill="#3d3846"/>
-    <rect x="244" y="98" width="24" height="26" fill="#3d3846"/>
-    <circle cx="256" cy="276" r="132" fill="none" stroke="#bdbcc2" stroke-width="34"/>
-    <path d="M256 144 A132 132 0 1 1 141.7 210" fill="none" stroke="#3d3846" stroke-width="34" stroke-linecap="round"/>
-    <path d="M256 276 L256 196" stroke="#3d3846" stroke-width="22" stroke-linecap="round"/>
-    <circle cx="256" cy="276" r="22" fill="#3d3846"/>
-  </g>
+  <rect width="1024" height="1024" rx="230" fill="url(#tile)"/>
+  <rect x="2" y="2" width="1020" height="1020" rx="228" fill="none" stroke="rgba(0,0,0,0.06)" stroke-width="4"/>
+  <rect x="482" y="172" width="60" height="64" fill="#3a3641"/>
+    <rect x="402" y="121" width="220" height="74" rx="27" fill="url(#cap)"/>
+    <g transform="rotate(45 512 551)">
+      <rect x="495" y="174" width="34" height="60" fill="#3a3641"/>
+    </g>
+    <rect x="752.3" y="215.7" width="95" height="95" rx="17" fill="url(#cap)" transform="rotate(45 799.8 263.2)"/>
+    <circle cx="512" cy="551" r="300.5" fill="none" stroke="url(#metal)" stroke-width="53"/>
+    <path d="M512 325.5 V515.5" stroke="url(#hand)" stroke-width="33" stroke-linecap="round"/>
+    <circle cx="512" cy="551" r="27.25" fill="none" stroke="url(#hand)" stroke-width="24.5"/>
 </svg>
