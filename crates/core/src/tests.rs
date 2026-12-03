@@ -357,3 +357,50 @@ fn taps_replayed_in_order_all_apply() {
     assert_eq!((u.phase, u.status), (Phase::ShortBreak, Status::Running));
     assert_eq!(u.started_at, Some(T0 + 25 * MINUTE));
 }
+
+#[test]
+fn an_outbox_replayed_after_its_block_would_have_ended_keeps_every_tap() {
+    let s = settings();
+    // Offline: start at T0, pause at + 10 min; back online at + 40 min, when
+    // the pomodoro would long have ended had nobody paused it.
+    let now = T0 + 40 * MINUTE;
+    let taps = [(Command::Start { phase: None }, T0), (Command::Pause, T0 + 10 * MINUTE)];
+    // Replayed one at a time, the start runs on to now and ends the block,
+    // so the pause looks older than the timer's latest change.
+    let mut apart = TimerState::new(&s, T0 - HOUR);
+    for (cmd, at) in taps.clone() {
+        apart.apply_at(cmd, &s, at, now);
+    }
+    assert_eq!(apart.status, Status::Waiting, "the pause was lost");
+    // Replayed in one go, the pause lands where it was made.
+    let mut t = TimerState::new(&s, T0 - HOUR);
+    let events = t.apply_all_at(taps, &s, now);
+    assert_eq!((t.phase, t.status), (Phase::Pomodoro, Status::Paused));
+    assert_eq!(t.elapsed(now), 10 * MINUTE);
+    assert!(records(&events).is_empty(), "no pomodoro was finished");
+}
+
+#[test]
+fn the_device_that_syncs_second_loses_its_whole_offline_run() {
+    let s = settings();
+    let now = T0 + 40 * MINUTE;
+    // Both offline. The computer started at T0 and paused at + 10 min, the
+    // phone started at + 5 min and stopped at + 28 min. The computer syncs
+    // first.
+    let mut t = TimerState::new(&s, T0 - HOUR);
+    t.apply_all_at([(Command::Start { phase: None }, T0), (Command::Pause, T0 + 10 * MINUTE)], &s, now);
+    let computer = t.clone();
+    // The phone's start is older than the computer's pause, so the stop that
+    // followed it was meant for a block that never existed here: both are
+    // dropped. What it chose to focus on still applies.
+    let focus = Command::SetFocus { subject_id: Some("maths".into()), task_id: None };
+    let events = t.apply_all_at(
+        [(Command::Start { phase: None }, T0 + 5 * MINUTE), (Command::Stop, T0 + 28 * MINUTE), (focus, T0 + 29 * MINUTE)],
+        &s,
+        now,
+    );
+    assert!(records(&events).is_empty());
+    assert_eq!((t.status, t.elapsed(now)), (Status::Paused, 10 * MINUTE), "the computer's pause stays");
+    assert_eq!(t.subject_id.as_deref(), Some("maths"));
+    assert_eq!(t.started_at, computer.started_at);
+}

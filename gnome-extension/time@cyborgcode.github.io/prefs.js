@@ -86,7 +86,12 @@ export default class TimePreferences extends ExtensionPreferences {
         const breakpoint = new Adw.Breakpoint({condition: Adw.BreakpointCondition.parse('max-width: 600sp')});
         breakpoint.add_setter(split, 'collapsed', true);
         window.add_breakpoint(breakpoint);
-        window.set_content(split);
+        // GNOME shows an error page unless the window has a preferences
+        // page; ours live in the layout above, so it gets an empty one.
+        window.add(new Adw.PreferencesPage());
+        // Replacing the content drops the window's own toast overlay.
+        this._toasts = new Adw.ToastOverlay({child: split});
+        window.set_content(this._toasts);
 
         this._buildLocalPages();
         this._loadServerSettings();
@@ -133,7 +138,7 @@ export default class TimePreferences extends ExtensionPreferences {
 
     _toast(text) {
         try {
-            this._window.add_toast(new Adw.Toast({title: text}));
+            this._toasts.add_toast(new Adw.Toast({title: text}));
         } catch {
             log(`time prefs: ${text}`);
         }

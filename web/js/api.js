@@ -79,6 +79,7 @@ export class Client extends EventTarget {
     this.online = false;
     this.resync = true; // next server state replaces ours silently
     this.flushing = false;
+    this.oneTapAtATime = false; // the server doesn't take lists of taps
     this.ws = null;
     this.retry = 0;
     this.realtime = cache.realtime || 'websocket';
@@ -433,17 +434,28 @@ export class Client extends EventTarget {
     }
   }
 
-  /** Replay the outbox in order, mapping temporary ids to the real ones. */
+  /**
+   * Replay the outbox, mapping temporary ids to the real ones. Changes to
+   * lists and settings go first, in order (a tap may name a task created
+   * offline). Then every timer tap goes in one request: the server takes
+   * each where it was made and only then runs the clock on to now, so a
+   * pause isn't lost because the block it paused would have ended by the
+   * time it arrives. A server from before lists takes one tap at a time.
+   */
   async flushQueue() {
     if (this.flushing || !this.queue.length || !this.token) return;
     this.flushing = true;
     let timerSynced = false;
     const kinds = new Set();
     while (this.queue.length) {
-      const item = this.swapIds(this.queue[0]);
+      const http = this.queue.findIndex((q) => q.kind === 'http');
+      const first = Math.max(http, 0);
+      const n = http >= 0 || this.oneTapAtATime ? 1 : this.queue.length;
+      const item = this.swapIds(this.queue[first]);
       try {
         if (item.kind === 'timer') {
-          await this.fetchJson('POST', '/api/timer', item.cmd);
+          const cmds = this.queue.slice(0, n).map((q) => this.swapIds(q).cmd);
+          await this.fetchJson('POST', '/api/timer', this.oneTapAtATime ? cmds[0] : cmds);
           timerSynced = true;
         } else {
           const res = await this.fetchJson(item.method, item.path, item.body);
@@ -453,11 +465,18 @@ export class Client extends EventTarget {
         }
       } catch (e) {
         if (e instanceof OfflineError) break; // still offline: try again later
+        if (item.kind === 'timer') {
+          if (e.status === 409 || e.status >= 500) break; // busy: try again later
+          if (e.status === 422 && !this.oneTapAtATime) {
+            this.oneTapAtATime = true;
+            continue;
+          }
+        }
         // The server refused it (deleted meanwhile, invalid…): drop it, say so.
         this.emit('syncerror', e.message);
         if (item.kind === 'http') kinds.add('*');
       }
-      this.queue.shift();
+      this.queue.splice(first, n);
       this.queue = this.queue.map((q) => this.swapIds(q));
       this.saveQueue();
     }

@@ -242,9 +242,28 @@ struct TimedCommand {
     at: Option<i64>,
 }
 
-async fn timer_command(State(app): State<AppState>, auth: AuthUser, Json(c): Json<TimedCommand>) -> AppResult<Json<Snapshot>> {
-    validate_focus(&app, &auth, &c.command).await?;
-    Ok(Json(app.hub.command(&auth.user_id, c.command, c.at).await?))
+/// One command, or a device's whole outbox as a list (oldest first), replayed
+/// in one go. In a list, a command the server can't take is dropped on its
+/// own, as it would be if sent alone.
+async fn timer_command(State(app): State<AppState>, auth: AuthUser, Json(body): Json<Value>) -> AppResult<Json<Snapshot>> {
+    let taps = match body {
+        Value::Array(items) => {
+            let mut taps = Vec::with_capacity(items.len());
+            for item in items {
+                let Ok(c) = serde_json::from_value::<TimedCommand>(item) else { continue };
+                if validate_focus(&app, &auth, &c.command).await.is_ok() {
+                    taps.push((c.command, c.at));
+                }
+            }
+            taps
+        }
+        one => {
+            let c: TimedCommand = serde_json::from_value(one).map_err(|e| AppError::bad(e.to_string()))?;
+            validate_focus(&app, &auth, &c.command).await?;
+            vec![(c.command, c.at)]
+        }
+    };
+    Ok(Json(app.hub.commands(&auth.user_id, taps).await?))
 }
 
 async fn validate_focus(app: &AppState, auth: &AuthUser, cmd: &Command) -> AppResult<()> {

@@ -36,6 +36,12 @@ class TimeIndicator extends PanelMenu.Button {
         box.add_child(this._label);
         this.add_child(box);
 
+        // A handler rather than a vfunc_event override: older GNOME opens the
+        // menu in PanelMenu.Button's vfunc_event (stopping the event here
+        // keeps it shut), GNOME 50 uses a click gesture and has no
+        // vfunc_event to chain up to.
+        this.connect('event', (_actor, event) => this._onEvent(event));
+
         this._buildMenu();
         this.menu.connect('open-state-changed', (_m, open) => {
             if (open)
@@ -278,7 +284,7 @@ class TimeIndicator extends PanelMenu.Button {
 
     // --- panel gestures: middle click toggles, scroll extends / shortens -----
 
-    vfunc_event(event) {
+    _onEvent(event) {
         const type = event.type();
         if ((type === Clutter.EventType.BUTTON_PRESS && event.get_button() === Clutter.BUTTON_MIDDLE)) {
             this._toggle();
@@ -306,7 +312,7 @@ class TimeIndicator extends PanelMenu.Button {
                 this._ext.command({action: 'extend', ms: delta * 60000});
             return Clutter.EVENT_STOP;
         }
-        return super.vfunc_event(event);
+        return Clutter.EVENT_PROPAGATE;
     }
 
     destroy() {

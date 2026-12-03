@@ -67,6 +67,7 @@ export class TimeClient {
         }
         this.queue = [];
         this._flushing = false;
+        this._oneAtATime = false; // the server doesn't take lists of commands
         this._resync = true;
         this._serverVersion = 0;
         this._tickId = 0;
@@ -132,6 +133,7 @@ export class TimeClient {
         if (changed) {
             this.disconnect();
             this._mode = null;
+            this._oneAtATime = false;
             this._dataVersion = null;
             this._settingsKey = null;
             this.snapshot = null;
@@ -342,22 +344,33 @@ export class TimeClient {
             this._flushQueue();
     }
 
-    /** Replay queued commands in order, at the time they were pressed. */
+    /**
+     * Replay queued commands at the time they were pressed, all in one
+     * request: the server takes each where it was made and only then runs
+     * the clock on to now, so a pause isn't lost because the block it paused
+     * would have ended by the time it arrives.
+     */
     async _flushQueue() {
         if (this._flushing || !this.queue.length || !this.configured)
             return;
         this._flushing = true;
         let synced = false;
         while (this.queue.length) {
+            // A server from before lists takes one command at a time.
+            const n = this._oneAtATime ? 1 : this.queue.length;
             try {
-                await this.request('POST', '/api/timer', this.queue[0]);
+                await this.request('POST', '/api/timer', this._oneAtATime ? this.queue[0] : this.queue.slice(0, n));
                 synced = true;
             } catch (e) {
-                if (e.network)
-                    break; // still offline
+                if (e.network || e.status === 401 || e.status === 409 || e.status >= 500)
+                    break; // offline, signed out or busy: try again later
+                if (e.status === 422 && !this._oneAtATime) {
+                    this._oneAtATime = true;
+                    continue;
+                }
                 // Refused by the server: drop it.
             }
-            this.queue.shift();
+            this.queue.splice(0, n);
             this._persist();
         }
         this._flushing = false;

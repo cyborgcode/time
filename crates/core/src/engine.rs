@@ -127,16 +127,30 @@ impl TimerState {
     }
 
     /// Apply a command tapped at `at` that reaches the timer only at `now` (a
-    /// slow network, or a device replaying what it did offline): the timer
-    /// runs up to `at`, takes the command there and runs on to `now`, so the
-    /// tap lands on the block that was on screen when it was made. A stale
-    /// tap (see `is_stale`) changes nothing.
+    /// slow network): see `apply_all_at`.
     pub fn apply_at(&mut self, cmd: Command, settings: &Settings, at: i64, now: i64) -> Vec<Event> {
-        let at = at.min(now);
-        if self.is_stale(&cmd, at) {
-            return self.tick(settings, now);
+        self.apply_all_at([(cmd, at)], settings, now)
+    }
+
+    /// Apply one device's taps, oldest first, each made at its own moment
+    /// and all reaching the timer only at `now` (a device replaying what it
+    /// did offline): the timer runs from tap to tap, takes each where it was
+    /// made, and only then runs on to `now`. So every tap lands on the block
+    /// that was on screen when it was made, even if that block would have
+    /// ended by `now`. Once a tap is stale (see `is_stale`) the device was
+    /// showing a timer that never existed here, so its later taps are
+    /// dropped as well, except choosing what to focus on.
+    pub fn apply_all_at(&mut self, taps: impl IntoIterator<Item = (Command, i64)>, settings: &Settings, now: i64) -> Vec<Event> {
+        let mut events = Vec::new();
+        let mut diverged = false;
+        for (cmd, at) in taps {
+            let at = at.min(now);
+            diverged |= self.is_stale(&cmd, at);
+            if diverged && !matches!(cmd, Command::SetFocus { .. }) {
+                continue;
+            }
+            events.extend(self.apply(cmd, settings, at.max(self.changed_at)));
         }
-        let mut events = self.apply(cmd, settings, at.max(self.changed_at));
         events.extend(self.tick(settings, now));
         events
     }

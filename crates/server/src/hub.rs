@@ -95,7 +95,8 @@ pub struct Hub {
 
 enum Op {
     Tick,
-    Command(Command, Option<i64>),
+    /// One device's taps, oldest first, each with when it was made.
+    Commands(Vec<(Command, Option<i64>)>),
     Settings(Settings),
 }
 
@@ -121,17 +122,20 @@ fn snapshot_of(state: &TimerState, settings: &Settings, now: i64) -> Snapshot {
 fn run_op(state: &mut TimerState, settings: &Settings, op: &Op, now: i64) -> (Vec<Event>, Vec<Event>) {
     match op {
         Op::Tick => (state.tick(settings, now), vec![]),
-        // A command lands at the moment it was tapped (`at`), which can lie in
-        // the past: the clock runs up to then, the command applies, and the
-        // clock runs on to now. A tap aimed at a timer that has changed since
-        // on another device is dropped (see `TimerState::is_stale`).
-        Op::Command(cmd, at) => {
-            let at = at.map_or(now, |t| t.min(now));
-            if state.is_stale(cmd, at) {
-                return (state.tick(settings, now), vec![]);
-            }
-            let clock = state.tick(settings, at.max(state.changed_at));
-            let user = state.apply_at(cmd.clone(), settings, at, now);
+        // Taps land at the moment they were made (`at`), which can lie in the
+        // past: the clock runs up to the first, each applies where it was
+        // made, and only then does the clock run on to now (see
+        // `TimerState::apply_all_at`). Taps aimed at a timer that has changed
+        // since on another device are dropped (see `TimerState::is_stale`),
+        // and then time passing up to now is all the clock's doing.
+        Op::Commands(taps) => {
+            let taps: Vec<(Command, i64)> = taps.iter().map(|(cmd, at)| (cmd.clone(), at.map_or(now, |t| t.min(now)))).collect();
+            let start = match taps.first() {
+                Some((cmd, at)) if !state.is_stale(cmd, *at) => (*at).max(state.changed_at),
+                _ => now,
+            };
+            let clock = state.tick(settings, start);
+            let user = state.apply_all_at(taps, settings, now);
             (clock, user)
         }
         Op::Settings(s) => {
@@ -256,7 +260,13 @@ impl Hub {
     /// Apply a command. `at` lets an offline device replay a queued action at
     /// the time it was pressed; it is clamped so history can't be rewritten.
     pub async fn command(&self, user_id: &str, cmd: Command, at: Option<i64>) -> AppResult<Snapshot> {
-        Ok(self.run(user_id, Op::Command(cmd, at)).await?.snapshot)
+        self.commands(user_id, vec![(cmd, at)]).await
+    }
+
+    /// Apply a device's queued commands (oldest first) in one go, so the
+    /// clock only runs on to now after the last of them.
+    pub async fn commands(&self, user_id: &str, taps: Vec<(Command, Option<i64>)>) -> AppResult<Snapshot> {
+        Ok(self.run(user_id, Op::Commands(taps)).await?.snapshot)
     }
 
     pub async fn update_settings(&self, user_id: &str, settings: Settings) -> AppResult<Settings> {

@@ -142,11 +142,12 @@ export class BreakOverlay {
     // Take keyboard and pointer like a system dialog. A grab that didn't get
     // the pointer is given back and tried again shortly, as GNOME's own
     // dialogs do, instead of leaving a half-modal overlay on screen.
+    // GNOME 50 has no get_seat_state(): its grabs always hold.
     _takeInput() {
         if (!this._actor || this._grab)
             return;
         const grab = Main.pushModal(this._actor, {actionMode: Shell.ActionMode.SYSTEM_MODAL});
-        if (grab.get_seat_state() & Clutter.GrabState.POINTER) {
+        if (!grab.get_seat_state || grab.get_seat_state() & Clutter.GrabState.POINTER) {
             this._grab = grab;
             this._actor.grab_key_focus();
             return;

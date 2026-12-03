@@ -71,9 +71,12 @@ On Vercel nothing runs between requests, so:
   quietly (no stale chimes or prompts);
 - a tap lands at the **moment it was made**: the timer runs up to it, applies it and
   runs on, so a slow network or an offline phone replaying its taps never shifts them
-  onto the next block. A tap made before another device's newer change (a phone that
-  paused while offline, after the computer had started a new block) is dropped instead
-  of overriding it;
+  onto the next block. A device back online sends all its taps in one request, so the
+  timer only runs on to now after the last of them (a pause made offline isn't lost
+  because the pomodoro would have ended by the time it arrives). A tap made before
+  another device's newer change (a phone that paused while offline, after the computer
+  had started a new block) is dropped instead of overriding it, and so is everything
+  that device did after it;
 - saves use a **version check** (compare-and-swap), so two devices pressing buttons at
   the same moment can't overwrite each other;
 - **Upstash QStash** calls the function back at the next deadline, so your phone is
@@ -237,13 +240,16 @@ when it comes back:
 - The last timer state, settings and lists are cached (browser storage /
   `~/.cache/time-gnome/state.json`), so the apps also open offline.
 - Every change (start, pause, skip, ±1 min, settings…) goes into an outbox
-  with the time it happened and is **replayed in order** when the server is reachable.
-  Items created offline get temporary ids that are swapped for the real ones.
+  with the time it happened and is **replayed** when the server is reachable: changes to
+  lists and settings first, in order, then every timer tap in one request, each at the
+  moment it was made. Items created offline get temporary ids that are swapped for the
+  real ones.
 - The header / panel shows *Offline · N to sync* until everything is sent.
 
-One limit: if the server moved the timer on by itself while you were offline (a QStash
-wake-up, or another device), a change you made offline is applied after that, not
-rewound into the past.
+One limit: if the timer changed on the server while you were offline (another device,
+or a QStash wake-up ending the block), the timer changes you made offline before that
+are dropped, not rewound into the past. If two devices ran different timers offline,
+the first one back online wins.
 
 After changing `crates/core`, rebuild the device engine with `tools/build-wasm.sh`.
 
@@ -264,7 +270,7 @@ Every client uses the same small API, so you can script anything with a device t
 
 | Endpoint | |
 |---|---|
-| `GET /api/timer` · `POST /api/timer` `{"action": "start" \| "pause" \| "resume" \| "toggle" \| "stop" \| "skip" \| "reset" \| "extend" \| "rewind" \| "set_focus", …}` | Timer state / commands |
+| `GET /api/timer` · `POST /api/timer` `{"action": "start" \| "pause" \| "resume" \| "toggle" \| "stop" \| "skip" \| "reset" \| "extend" \| "rewind" \| "set_focus", …}` | Timer state / commands (or a list of them, oldest first, each with its `at` time: an offline device's outbox) |
 | `POST /api/timer/{toggle,start,pause,skip,stop,extend?minutes=5,…}` | One-liners for scripts and shortcuts |
 | `GET /api/ws?token=…` | Live state (WebSocket, self-hosted) |
 | `GET /api/sync` | Timer + settings + list-change counter (polling, serverless) |
