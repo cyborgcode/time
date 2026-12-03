@@ -217,8 +217,11 @@ a serverless server automatically and switches to polling (faster while a block 
 slower while the screen is locked or you're away, with a catch-up the moment you're back). The default shortcuts are
 <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> to start / pause and <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>N</kbd> to skip.
 
-Closing the lid pauses a running pomodoro on every device: the extension holds off sleep for a
-moment (as the lock screen does) so the pause reaches the server first. Opening the lid resumes it,
+Closing the lid pauses a running pomodoro on every device. Wi-Fi switches off the moment a laptop
+starts to sleep, so while a pomodoro runs the extension holds the lid switch (the same lock GNOME
+takes while an external monitor is plugged in): closing the lid waits until the pause is on the
+server, usually well under a second and never more than 5 s, then the laptop sleeps as usual.
+With an external monitor (lid closed, laptop still on) nothing pauses. Opening the lid resumes it,
 after you unlock, unless another device changed it meanwhile or you were away longer than a
 session lasts (then it stays paused and asks). Turn it off in Preferences → **Behavior**.
 

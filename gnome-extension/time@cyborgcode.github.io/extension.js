@@ -17,6 +17,7 @@ import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {TimeClient, timing, formatDuration} from './client.js';
+import {Lid, LID_MAX_MS} from './lid.js';
 import {TimeIndicator} from './indicator.js';
 import {BreakOverlay} from './overlay.js';
 
@@ -54,6 +55,9 @@ export default class TimeExtension extends Extension {
         this._sleepInhibitWanted = false;
         this._sleepInhibitCancel = null;
         this._sleeping = false;
+        this._lidPause = false; // paused for the lid; not asleep yet
+        this._lidCheck = 0;
+        this._lid = new Lid(closed => (closed ? this._onLidClosed() : this._onLidOpened()));
         this._lastOverlayBlock = null;
         this._source = null;
         this._notification = null;
@@ -124,6 +128,9 @@ export default class TimeExtension extends Extension {
         this._sleepInhibitWanted = false;
         this._sleepInhibitCancel?.cancel();
         this._releaseSleepInhibitor();
+        this._lid.destroy();
+        this._lid = null;
+        this._clearLidCheck();
         if (this._settings.get_boolean('dnd-restore'))
             this._setBanners(true);
         this._overlay.destroy();
@@ -384,7 +391,12 @@ export default class TimeExtension extends Extension {
     // server and every device shows it, instead of the timer running on.
     async _syncSleepInhibitor() {
         const s = this.client?.snapshot?.state;
-        const want = !!s && s.phase === 'pomodoro' && s.status === 'running' && !this._sleeping &&
+        const focusing = !!s && s.phase === 'pomodoro' && s.status === 'running' && !this._sleeping;
+        // With the lid closed, letting go is up to _onLidClosed (once the
+        // pause is on the server) or the lid's own time limit.
+        if (this._lid && !this._lid.closed)
+            this._lid.hold(focusing && this._settings.get_boolean('pause-on-sleep'));
+        const want = focusing &&
             (this._settings.get_boolean('pause-on-sleep') || this._settings.get_boolean('pause-on-lock'));
         if (want === this._sleepInhibitWanted)
             return;
@@ -426,6 +438,9 @@ export default class TimeExtension extends Extension {
             return;
         }
         this._sleeping = true;
+        this._lidPause = false; // it did go to sleep
+        this._clearLidCheck();
+        this._lid?.release();
         const s = this.client.snapshot?.state;
         if (s && s.phase === 'pomodoro' && s.status === 'running' && this._settings.get_boolean('pause-on-sleep')) {
             this._pausedBySleep = s.block_id;
@@ -450,6 +465,59 @@ export default class TimeExtension extends Extension {
         this._releaseSleepInhibitor();
     }
 
+    // --- lid --------------------------------------------------------------
+
+    // The lid closed while we hold it (a pomodoro is running): pause, wait
+    // until the pause is on the server, then let the laptop sleep.
+    async _onLidClosed() {
+        if (!this._lid?.held)
+            return;
+        try {
+            const s = this.client.snapshot?.state;
+            if (s && s.phase === 'pomodoro' && s.status === 'running' && this._settings.get_boolean('pause-on-sleep') &&
+                await this._lid.willSleep()) {
+                this._pausedBySleep = s.block_id;
+                this._ourPauseAt = this.client.now();
+                this._lidPause = true;
+                this.command({action: 'pause'});
+                // If it can't get through (offline), it's sent on wake, dated
+                // to the moment the lid closed.
+                await this.client.delivered(LID_MAX_MS - 1000);
+            }
+        } finally {
+            this._lid?.release();
+        }
+        if (!this._lidPause)
+            return;
+        // Still awake a few seconds later (an external monitor, the lid set
+        // to do nothing…): carry on with the pomodoro.
+        this._clearLidCheck();
+        this._lidCheck = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 6000, () => {
+            this._lidCheck = 0;
+            if (this._lidPause && !this._sleeping) {
+                this._lidPause = false;
+                this._resumeOurPause();
+            }
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _onLidOpened() {
+        if (this._lidPause && !this._sleeping) {
+            // Opened again before it went to sleep.
+            this._lidPause = false;
+            this._clearLidCheck();
+            this._resumeOurPause();
+        }
+        this._syncSleepInhibitor();
+    }
+
+    _clearLidCheck() {
+        if (this._lidCheck)
+            GLib.source_remove(this._lidCheck);
+        this._lidCheck = 0;
+    }
+
     /**
      * Resume a pomodoro we paused for the lock screen or sleep, once we know
      * the latest state: unless another device changed it meanwhile, or you
@@ -459,6 +527,7 @@ export default class TimeExtension extends Extension {
         const ours = this._pausedByLock ?? this._pausedBySleep;
         if (!ours)
             return;
+        this.client.wake();
         await this.client.synced();
         const s = this.client?.snapshot?.state;
         if (!s || this._locked || this._sleeping)
