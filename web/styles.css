@@ -355,12 +355,14 @@ body.prefs-mode .app-header { display: none; }
 /* ---------- break overlay ---------- */
 #overlay {
   position: fixed; inset: 0; z-index: 50; color: #fff; display: grid; place-items: center; text-align: center;
-  /* Light rises from the bottom; the top stays dark. */
+  /* One fade from top to bottom: the top edge is exactly the status bar's
+     colour (the app sets it while this is open), so they read as one surface;
+     light rises softly from the bottom. */
+  --overlay-top: #18181b;
   background:
-    radial-gradient(ellipse 80% 50% at 25% 85%, rgb(170 170 170 / 55%), transparent 70%),
-    radial-gradient(ellipse 60% 40% at 80% 65%, rgb(120 120 120 / 50%), transparent 70%),
-    radial-gradient(ellipse 90% 45% at 50% 10%, rgb(20 20 20 / 90%), transparent 70%),
-    linear-gradient(0deg, #5a5a5a, #2c2c2c 60%, #111);
+    radial-gradient(ellipse 110% 60% at 20% 100%, rgb(170 170 176 / 35%) 0%, rgb(170 170 176 / 28%) 25%, rgb(170 170 176 / 17.5%) 50%, rgb(170 170 176 / 7%) 75%, rgb(170 170 176 / 2.1%) 90%, rgb(170 170 176 / 0%) 100%),
+    radial-gradient(ellipse 80% 45% at 90% 90%, rgb(130 130 136 / 25%) 0%, rgb(130 130 136 / 20%) 25%, rgb(130 130 136 / 12.5%) 50%, rgb(130 130 136 / 5%) 75%, rgb(130 130 136 / 1.5%) 90%, rgb(130 130 136 / 0%) 100%),
+    linear-gradient(180deg, var(--overlay-top) 0%, #19191c 12.5%, #1c1c1f 25%, #222225 37.5%, #29292d 50%, #333337 62.5%, #3e3e43 75%, #4c4c51 87.5%, #5c5c62 100%);
   backdrop-filter: blur(40px) saturate(0) brightness(.6);
   -webkit-backdrop-filter: blur(40px) saturate(0) brightness(.6);
   animation: fadein .6s ease;

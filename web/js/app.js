@@ -1,7 +1,7 @@
 // time PWA entry point: auth, header bar + routing, and the reactions to
 // timer events (sounds, vibration, break overlay, wake lock, window title).
 
-import { api, store, prefs, sound, applyTheme, timing, deviceName } from './ctx.js';
+import { api, store, prefs, sound, applyTheme, setStatusBar, timing, deviceName } from './ctx.js';
 import { h, clear, $, toast, icon, iconButton, popover, dialog, group, row, fmtClock, fmtHM, PHASE_TITLES } from './ui.js';
 import { renderTimer, renderCompact, tickTimer, timerMounted, askReflection } from './views/timer.js';
 import { renderStats, statsMounted, draw as drawStats } from './views/stats.js';
@@ -425,11 +425,14 @@ const TIPS = {
   ],
 };
 
+let overlayTop = '';
+
 function renderOverlay(s, t) {
   const host = $('#overlay');
   const show = prefs.breakScreen && s.phase !== 'pomodoro' && s.status === 'running' && !s.open_ended && dismissedBreak !== s.block_id
     && document.visibilityState === 'visible' && !document.body.classList.contains('compact');
   if (!show) {
+    setStatusBar(null);
     if (!host.hidden && !host.classList.contains('fading')) {
       // Fade out instead of vanishing.
       host.classList.add('fading');
@@ -443,6 +446,9 @@ function renderOverlay(s, t) {
     return;
   }
   host.classList.remove('fading');
+  // The status bar takes the overlay's top colour, so there's no seam.
+  overlayTop ||= getComputedStyle(host).getPropertyValue('--overlay-top').trim() || '#18181b';
+  setStatusBar(overlayTop);
   if (host.dataset.block !== s.block_id || !host.firstChild) {
     host.dataset.block = s.block_id;
     const tips = TIPS[s.phase];

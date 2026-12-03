@@ -1,7 +1,7 @@
 // time service worker: offline app shell + push notifications whose
 // buttons ("Start break", "Skip", "+5 min") work without opening the app.
 
-const VERSION = 'time-v32';
+const VERSION = 'time-v33';
 const SHELL = [
   '/',
   '/index.html',
