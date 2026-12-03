@@ -440,6 +440,29 @@ export class TimeClient {
 
     // --- live state ---------------------------------------------------------
 
+    /** Resolves once the server's latest state is in (or after `ms` without it). */
+    synced(ms = 4000) {
+        return new Promise(resolve => {
+            let timeoutId = 0;
+            const off = this.on('state', snapshot => {
+                if (!snapshot.local)
+                    done();
+            });
+            const done = () => {
+                off();
+                if (timeoutId)
+                    GLib.source_remove(timeoutId);
+                timeoutId = 0;
+                resolve();
+            };
+            timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+                timeoutId = 0;
+                done();
+                return GLib.SOURCE_REMOVE;
+            });
+        });
+    }
+
     /** State from the server: authoritative. */
     _applySnapshot(snapshot, events = []) {
         if (!snapshot?.state || this._flushing)

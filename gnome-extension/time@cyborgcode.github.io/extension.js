@@ -2,14 +2,16 @@
 //
 // The timer itself runs on your time server; this extension mirrors it in
 // the top bar and adds the desktop integrations: notifications and sounds,
-// the break overlay, Do Not Disturb while focusing, pausing on screen lock or
-// when you walk away, starting on activity and global shortcuts.
+// the break overlay, Do Not Disturb while focusing, pausing on screen lock,
+// when the laptop sleeps or when you walk away, starting on activity and
+// global shortcuts.
 
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 
+import * as LoginManager from 'resource:///org/gnome/shell/misc/loginManager.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
@@ -43,7 +45,15 @@ export default class TimeExtension extends Extension {
         this._awayWatch = 0;
         this._backWatch = 0;
         this._pausedByLock = null;
+        this._pausedBySleep = null;
         this._pausedByIdle = null;
+        this._pendingPause = null; // a lock / sleep pause on its way to the server
+        this._ourPauseAt = 0; // when that pause was made
+        this._loginManager = LoginManager.getLoginManager();
+        this._sleepInhibitor = null;
+        this._sleepInhibitWanted = false;
+        this._sleepInhibitCancel = null;
+        this._sleeping = false;
         this._lastOverlayBlock = null;
         this._source = null;
         this._notification = null;
@@ -66,7 +76,10 @@ export default class TimeExtension extends Extension {
         connect(this._settings, 'changed::dnd-during-focus', () => this._syncDnd());
         connect(this._settings, 'changed::idle-pause-minutes', () => this._syncIdle());
         connect(this._settings, 'changed::start-on-activity', () => this._syncIdle());
+        connect(this._settings, 'changed::pause-on-sleep', () => this._syncSleepInhibitor());
+        connect(this._settings, 'changed::pause-on-lock', () => this._syncSleepInhibitor());
         connect(Main.sessionMode, 'updated', () => this._onSessionModeChanged());
+        connect(this._loginManager, 'prepare-for-sleep', (_lm, aboutToSleep) => this._onPrepareForSleep(aboutToSleep));
         connect(Gio.NetworkMonitor.get_default(), 'network-changed', (_m, available) => {
             if (available)
                 this.client.reconnect();
@@ -108,6 +121,9 @@ export default class TimeExtension extends Extension {
             obj.disconnect(id);
         this._signals = [];
         this._removeIdleWatches();
+        this._sleepInhibitWanted = false;
+        this._sleepInhibitCancel?.cancel();
+        this._releaseSleepInhibitor();
         if (this._settings.get_boolean('dnd-restore'))
             this._setBanners(true);
         this._overlay.destroy();
@@ -199,6 +215,7 @@ export default class TimeExtension extends Extension {
         this._indicator.update();
         this._syncDnd();
         this._syncIdle();
+        this._syncSleepInhibitor();
 
         // Break overlay: open when a break starts; close when it ends.
         const breakRunning = s.phase !== 'pomodoro' && s.status === 'running';
@@ -222,6 +239,8 @@ export default class TimeExtension extends Extension {
             this._pausedByIdle = null;
         if (s.status !== 'paused' || (this._pausedByLock && this._pausedByLock !== s.block_id))
             this._pausedByLock = null;
+        if (s.status !== 'paused' || (this._pausedBySleep && this._pausedBySleep !== s.block_id))
+            this._pausedBySleep = null;
     }
 
     _notifyEvents(snap, events) {
@@ -350,12 +369,116 @@ export default class TimeExtension extends Extension {
             this._overlay.close();
             if (s && s.phase === 'pomodoro' && s.status === 'running' && this._settings.get_boolean('pause-on-lock')) {
                 this._pausedByLock = s.block_id;
-                this.command({action: 'pause'});
+                this._ourPauseAt = this.client.now();
+                this._pendingPause = this.command({action: 'pause'});
             }
-        } else if (s && this._pausedByLock === s.block_id && s.status === 'paused') {
-            this._pausedByLock = null;
-            this.command({action: 'resume'});
+        } else if (!this._sleeping) {
+            this._resumeOurPause();
         }
+    }
+
+    // --- sleep (lid closed) ----------------------------------------------------
+
+    // While a pomodoro runs, hold a "delay" lock on sleep (as the lock screen
+    // does): closing the lid then waits a moment, so the pause reaches the
+    // server and every device shows it, instead of the timer running on.
+    async _syncSleepInhibitor() {
+        const s = this.client?.snapshot?.state;
+        const want = !!s && s.phase === 'pomodoro' && s.status === 'running' && !this._sleeping &&
+            (this._settings.get_boolean('pause-on-sleep') || this._settings.get_boolean('pause-on-lock'));
+        if (want === this._sleepInhibitWanted)
+            return;
+        this._sleepInhibitWanted = want;
+        this._sleepInhibitCancel?.cancel();
+        this._sleepInhibitCancel = null;
+        if (!want) {
+            this._releaseSleepInhibitor();
+            return;
+        }
+        const cancellable = new Gio.Cancellable();
+        this._sleepInhibitCancel = cancellable;
+        try {
+            const inhibitor = await this._loginManager.inhibit('Pausing the pomodoro before sleeping', cancellable);
+            if (cancellable.is_cancelled() || this._sleepInhibitor)
+                inhibitor?.close(null);
+            else
+                this._sleepInhibitor = inhibitor;
+        } catch (e) {
+            if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                console.warn(`time: can't delay sleep: ${e.message}`);
+        }
+    }
+
+    _releaseSleepInhibitor() {
+        this._sleepInhibitor?.close(null);
+        this._sleepInhibitor = null;
+    }
+
+    async _onPrepareForSleep(aboutToSleep) {
+        if (!aboutToSleep) {
+            // Awake again: catch up with the other devices, then resume (now,
+            // or once the screen is unlocked).
+            this._sleeping = false;
+            this.client.wake();
+            if (!this._locked)
+                this._resumeOurPause();
+            this._syncSleepInhibitor();
+            return;
+        }
+        this._sleeping = true;
+        const s = this.client.snapshot?.state;
+        if (s && s.phase === 'pomodoro' && s.status === 'running' && this._settings.get_boolean('pause-on-sleep')) {
+            this._pausedBySleep = s.block_id;
+            this._ourPauseAt = this.client.now();
+            this._pendingPause = this.command({action: 'pause'});
+        }
+        // Let the pause (ours or the lock screen's) reach the server, at most a
+        // few seconds, then let the laptop sleep. If it couldn't be sent, it
+        // is replayed on wake, dated to the moment the lid closed.
+        if (this._pendingPause) {
+            await Promise.race([
+                this._pendingPause.catch(() => null),
+                new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 3000, () => {
+                    resolve();
+                    return GLib.SOURCE_REMOVE;
+                })),
+            ]);
+        }
+        this._pendingPause = null;
+        this._sleepInhibitWanted = false;
+        this._sleepInhibitCancel?.cancel();
+        this._releaseSleepInhibitor();
+    }
+
+    /**
+     * Resume a pomodoro we paused for the lock screen or sleep, once we know
+     * the latest state: unless another device changed it meanwhile, or you
+     * were away longer than a session lasts (then it stays paused for you).
+     */
+    async _resumeOurPause() {
+        const ours = this._pausedByLock ?? this._pausedBySleep;
+        if (!ours)
+            return;
+        await this.client.synced();
+        const s = this.client?.snapshot?.state;
+        if (!s || this._locked || this._sleeping)
+            return;
+        // Still our pause: same block, and not paused again later elsewhere
+        // (resumed and re-paused on the phone while the laptop slept).
+        const mine = s.status === 'paused' && (this._pausedByLock === s.block_id || this._pausedBySleep === s.block_id) &&
+            !(s.paused_at > this._ourPauseAt + 2000);
+        this._pausedByLock = null;
+        this._pausedBySleep = null;
+        if (!mine)
+            return;
+        const away = s.paused_at ? this.client.now() - s.paused_at : 0;
+        const limit = (this.client.settings?.expiry_secs ?? 3600) * 1000;
+        if (away > limit) {
+            this._notify('Pomodoro still paused', `You were away for ${formatDuration(away)}.`,
+                [['Resume', () => this.command({action: 'resume'})], ['Stop', () => this.command({action: 'stop'})]]);
+            return;
+        }
+        this.command({action: 'resume'});
     }
 
     // --- idle: pause when you walk away, start when you come back ------------

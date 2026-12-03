@@ -191,7 +191,8 @@ export default class TimePreferences extends ExtensionPreferences {
 
     _fillBehavior(page, s) {
         const behavior = this._group(page, 'Behavior');
-        behavior.add(this._switchRow('Pause By Locking The Screen', null, 'pause-on-lock'));
+        behavior.add(this._switchRow('Pause By Locking The Screen', 'Resumes when you unlock', 'pause-on-lock'));
+        behavior.add(this._switchRow('Pause When the Laptop Sleeps', 'Closing the lid pauses the pomodoro on every device; it resumes when you open it again', 'pause-on-sleep'));
         if (s) {
             behavior.add(this._serverSwitch('Confirm Starting a Break', !s.auto_start_breaks, v => this._saveServer({auto_start_breaks: !v})));
             behavior.add(this._serverSwitch('Confirm Starting a Pomodoro', !s.auto_start_pomodoros, v => this._saveServer({auto_start_pomodoros: !v})));

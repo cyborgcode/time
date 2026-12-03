@@ -63,6 +63,10 @@
       <default>true</default>
       <summary>Pause focus while the screen is locked</summary>
     </key>
+    <key name="pause-on-sleep" type="b">
+      <default>true</default>
+      <summary>Pause focus while the laptop sleeps (lid closed)</summary>
+    </key>
     <key name="idle-pause-minutes" type="u">
       <range min="0" max="60"/>
       <default>5</default>
