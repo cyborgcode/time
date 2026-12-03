@@ -4,8 +4,8 @@ time is a Pomodoro & Flowtime timer for students, inspired by
 [Focus Timer](https://github.com/focustimerhq/FocusTimer) (formerly *gnome-pomodoro*).
 The difference: **the timer runs on your server**, not on a device.
 
-- Start a pomodoro from the **GNOME top bar** on Ubuntu and your **phone** buzzes when
-  the break starts. Close the lid and it pauses on every device; open it and it carries on.
+- Start a pomodoro from the **GNOME top bar** on Ubuntu, close the laptop, and your
+  **phone** still buzzes when the break starts.
 - Pause it from your phone and the panel on your laptop pauses within milliseconds.
 - Each device is just a window onto the same timer, so it can't drift.
 
@@ -98,8 +98,7 @@ On Vercel nothing runs between requests, so:
   (brown, pink and white noise, rain, ticking clock). All are synthesized, so there are no audio files.
 - **Daily, weekly and monthly statistics**: hour bars, day bars, calendar bubbles,
   pomodoro / break time, interruptions, break ratio.
-- **Do Not Disturb** while focusing, **pause on screen lock**, **pause when the laptop sleeps**
-  (lid closed), **idle detection**, **start on activity**.
+- **Do Not Disturb** while focusing, **pause on screen lock**, **idle detection**, **start on activity**.
 - Panel indicator (icon, time or both); scroll over it to extend or shorten, middle-click to pause.
 - Global keyboard shortcuts, CLI, and automation (webhooks + shell hooks).
 - Compact view, plus a pop-out always-on-top mini timer in Chrome / Edge.
@@ -216,14 +215,6 @@ a token from the web app (☰ → Preferences → Integrations → *Connect…*)
 a serverless server automatically and switches to polling (faster while a block runs,
 slower while the screen is locked or you're away, with a catch-up the moment you're back). The default shortcuts are
 <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> to start / pause and <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>N</kbd> to skip.
-
-Closing the lid pauses a running pomodoro on every device. Wi-Fi switches off the moment a laptop
-starts to sleep, so while a pomodoro runs the extension holds the lid switch (the same lock GNOME
-takes while an external monitor is plugged in): closing the lid waits until the pause is on the
-server, usually well under a second and never more than 5 s, then the laptop sleeps as usual.
-With an external monitor (lid closed, laptop still on) nothing pauses. Opening the lid resumes it,
-after you unlock, unless another device changed it meanwhile or you were away longer than a
-session lasts (then it stays paused and asks). Turn it off in Preferences → **Behavior**.
 
 ### 4. Command line (optional)
 

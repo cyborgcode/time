@@ -440,50 +440,6 @@ export class TimeClient {
 
     // --- live state ---------------------------------------------------------
 
-    /**
-     * Resolves true once every timer command made so far has reached the
-     * server; false when offline (they wait in the queue) or after `ms`.
-     */
-    delivered(ms = 3000) {
-        return new Promise(resolve => {
-            const deadline = Date.now() + ms;
-            const check = () => {
-                if (!this.queue.length && !this._inflight)
-                    resolve(true);
-                else if (!this.online || Date.now() >= deadline)
-                    resolve(false);
-                else
-                    return GLib.SOURCE_CONTINUE;
-                return GLib.SOURCE_REMOVE;
-            };
-            if (check() === GLib.SOURCE_CONTINUE)
-                GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, check);
-        });
-    }
-
-    /** Resolves once the server's latest state is in (or after `ms` without it). */
-    synced(ms = 4000) {
-        return new Promise(resolve => {
-            let timeoutId = 0;
-            const off = this.on('state', snapshot => {
-                if (!snapshot.local)
-                    done();
-            });
-            const done = () => {
-                off();
-                if (timeoutId)
-                    GLib.source_remove(timeoutId);
-                timeoutId = 0;
-                resolve();
-            };
-            timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
-                timeoutId = 0;
-                done();
-                return GLib.SOURCE_REMOVE;
-            });
-        });
-    }
-
     /** State from the server: authoritative. */
     _applySnapshot(snapshot, events = []) {
         if (!snapshot?.state || this._flushing)
