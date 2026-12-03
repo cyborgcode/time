@@ -117,6 +117,30 @@ impl TimerState {
     // Commands
     // ----------------------------------------------------------------------
 
+    /// Was a tap made at `at` aimed at a timer that has changed since (a tap
+    /// on another device, or a block that ended meanwhile)? Such a tap is
+    /// dropped instead of landing on a block its user never saw: a phone that
+    /// replays a pause it made offline must not pause the block the computer
+    /// started later. Choosing what to focus on is never stale.
+    pub fn is_stale(&self, cmd: &Command, at: i64) -> bool {
+        at < self.changed_at && !matches!(cmd, Command::SetFocus { .. })
+    }
+
+    /// Apply a command tapped at `at` that reaches the timer only at `now` (a
+    /// slow network, or a device replaying what it did offline): the timer
+    /// runs up to `at`, takes the command there and runs on to `now`, so the
+    /// tap lands on the block that was on screen when it was made. A stale
+    /// tap (see `is_stale`) changes nothing.
+    pub fn apply_at(&mut self, cmd: Command, settings: &Settings, at: i64, now: i64) -> Vec<Event> {
+        let at = at.min(now);
+        if self.is_stale(&cmd, at) {
+            return self.tick(settings, now);
+        }
+        let mut events = self.apply(cmd, settings, at.max(self.changed_at));
+        events.extend(self.tick(settings, now));
+        events
+    }
+
     pub fn apply(&mut self, cmd: Command, settings: &Settings, now: i64) -> Vec<Event> {
         let mut events = self.tick(settings, now);
         let before = self.clone();

@@ -61,8 +61,19 @@ to "now", saves it and sends push notifications. Auto-started blocks begin at th
 **exact** end of the previous one, so a late wake-up never makes the timer drift.
 
 On Vercel nothing runs between requests, so:
-- devices **poll** `/api/sync` (every 3–5 s while a block is active, slower otherwise)
-  and re-check **exactly when a block ends**, so transitions appear on time;
+- devices **poll** `/api/sync` (the web app every 2 s while a block is active and 4 s
+  otherwise; the GNOME panel every 3–5 s) and re-check **exactly when a block ends**, so
+  transitions appear on time;
+- a device **catches up the moment you look at it**: opening the app (or bringing it back
+  from the background), unlocking the computer, coming back to it after two minutes away
+  or opening the panel menu fetches the latest state at once. A request left hanging by
+  a phone that slept is dropped and sent again, and what happened meanwhile is caught up
+  quietly (no stale chimes or prompts);
+- a tap lands at the **moment it was made**: the timer runs up to it, applies it and
+  runs on, so a slow network or an offline phone replaying its taps never shifts them
+  onto the next block. A tap made before another device's newer change (a phone that
+  paused while offline, after the computer had started a new block) is dropped instead
+  of overriding it;
 - saves use a **version check** (compare-and-swap), so two devices pressing buttons at
   the same moment can't overwrite each other;
 - **Upstash QStash** calls the function back at the next deadline, so your phone is
@@ -202,7 +213,7 @@ Open the extension's preferences → **Integrations** → *Sign In…*, enter yo
 address (e.g. `https://<your-project>.vercel.app`), username and password. You can also paste
 a token from the web app (☰ → Preferences → Integrations → *Connect…*). The extension detects
 a serverless server automatically and switches to polling (faster while a block runs,
-slower while the screen is locked). The default shortcuts are
+slower while the screen is locked or you're away, with a catch-up the moment you're back). The default shortcuts are
 <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> to start / pause and <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>N</kbd> to skip.
 
 ### 4. Command line (optional)

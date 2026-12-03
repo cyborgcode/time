@@ -125,6 +125,8 @@ class TimeIndicator extends PanelMenu.Button {
         this.update();
         if (!this._client.configured)
             return;
+        // Show what the other devices did, not what this one last heard.
+        this._client.wake();
         try {
             const summary = await this._client.request('GET', '/api/stats/summary');
             const goal = summary.goal_ms ? ` of ${formatDuration(summary.goal_ms)}` : '';

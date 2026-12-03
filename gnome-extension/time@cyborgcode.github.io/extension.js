@@ -18,6 +18,8 @@ import {TimeClient, timing, formatDuration} from './client.js';
 import {TimeIndicator} from './indicator.js';
 import {BreakOverlay} from './overlay.js';
 
+// No keyboard or mouse for this long: nobody is at the computer.
+const AWAY_MS = 2 * 60 * 1000;
 const TITLES = {pomodoro: 'Pomodoro', short_break: 'Short break', long_break: 'Long break'};
 const SHORTCUTS = {
     'shortcut-toggle': ext => ext.toggle(),
@@ -38,6 +40,8 @@ export default class TimeExtension extends Extension {
         this._idleWatch = 0;
         this._activeWatch = 0;
         this._activeWatchPurpose = null;
+        this._awayWatch = 0;
+        this._backWatch = 0;
         this._pausedByLock = null;
         this._pausedByIdle = null;
         this._lastOverlayBlock = null;
@@ -80,6 +84,21 @@ export default class TimeExtension extends Extension {
         this._locked = Main.sessionMode.isLocked;
         this._configure();
         this._onSessionModeChanged();
+        this._watchPresence();
+    }
+
+    // Two minutes without keyboard or mouse: check the other devices less
+    // often. Back at the computer: catch up with them right away.
+    _watchPresence() {
+        this._awayWatch = this._idleMonitor.add_idle_watch(AWAY_MS, () => {
+            this.client.setAway(true);
+            if (!this._backWatch) {
+                this._backWatch = this._idleMonitor.add_user_active_watch(() => {
+                    this._backWatch = 0;
+                    this.client?.setAway(false);
+                });
+            }
+        });
     }
 
     disable() {
@@ -154,7 +173,10 @@ export default class TimeExtension extends Extension {
     }
 
     toggle() {
-        this.command({action: 'toggle'});
+        // What the button shows, not a toggle: a computer that hasn't caught
+        // up yet can't pause a timer it shows as stopped.
+        const status = this.client.snapshot?.state.status;
+        this.command({action: status === 'running' ? 'pause' : status === 'paused' ? 'resume' : 'start'});
     }
 
     openWebApp(hash = '#/timer') {
@@ -397,13 +419,15 @@ export default class TimeExtension extends Extension {
     }
 
     _removeIdleWatches() {
-        if (this._idleWatch)
-            this._idleMonitor.remove_watch(this._idleWatch);
-        if (this._activeWatch)
-            this._idleMonitor.remove_watch(this._activeWatch);
+        for (const id of [this._idleWatch, this._activeWatch, this._awayWatch, this._backWatch]) {
+            if (id)
+                this._idleMonitor.remove_watch(id);
+        }
         this._idleWatch = 0;
         this._activeWatch = 0;
         this._activeWatchPurpose = null;
+        this._awayWatch = 0;
+        this._backWatch = 0;
     }
 }
 

@@ -9,7 +9,9 @@
 //   replayed in order when the server is reachable again. Items created offline
 //   get temporary ids that are swapped for the real ones during the replay.
 // * Online, live updates come over a WebSocket (self-hosted) or by polling
-//   /api/sync (serverless hosts such as Vercel).
+//   /api/sync (serverless hosts such as Vercel): every 2 s while the timer is
+//   on screen, and at once whenever the app is opened or comes back to the
+//   front, so a device always shows what the others did.
 
 import { Engine } from './engine.js';
 
@@ -83,6 +85,11 @@ export class Client extends EventTarget {
     this.dataVersion = null;
     this.settingsKey = null;
     this.pollTimer = null;
+    this.pollGen = 0; // polls started so far; only the latest one counts
+    this.pollCtrl = null;
+    this.pollStarted = 0;
+    this.pollFails = 0;
+    this.hiddenAt = document.visibilityState === 'hidden' ? Date.now() : 0;
     this.tickTimer = null;
     this.engine = null;
     this.ids = {}; // temporary id → real id, once synced
@@ -95,13 +102,27 @@ export class Client extends EventTarget {
     // so start a fresh one (it flushes the outbox when it opens).
     window.addEventListener('online', () => this.reconnect());
     window.addEventListener('offline', () => this.setOnline(false));
+    // Opened again (from the home screen, the app switcher, another tab):
+    // catch up with the other devices right away.
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState !== 'visible' || !this.token) return;
-      this.catchUp(true);
-      if (this.realtime === 'poll') this.pollNow();
-      else if (!this.ws || this.ws.readyState > 1) this.connect();
-      else this.ping();
+      if (document.visibilityState === 'hidden') this.hiddenAt = Date.now();
+      else this.wake();
     });
+    window.addEventListener('pageshow', (e) => { if (e.persisted) this.wake(); });
+    window.addEventListener('focus', () => this.wake());
+  }
+
+  /** The app is in front again: fetch the latest state now. */
+  wake() {
+    if (!this.token || document.visibilityState === 'hidden') return;
+    // Away for a while: what happened meanwhile (a block that ended on the
+    // computer…) is caught up quietly, without chimes or prompts.
+    if (this.hiddenAt && Date.now() - this.hiddenAt > 10000) this.resync = true;
+    this.hiddenAt = 0;
+    this.catchUp(true);
+    if (this.realtime === 'poll') this.pollNow();
+    else if (!this.ws || this.ws.readyState > 1) this.connect();
+    else this.ping();
   }
 
   setRealtime(mode) {
@@ -178,8 +199,8 @@ export class Client extends EventTarget {
 
   // --- HTTP ----------------------------------------------------------------
 
-  async fetchJson(method, path, body) {
-    const opts = { method, headers: {} };
+  async fetchJson(method, path, body, signal) {
+    const opts = { method, headers: {}, signal };
     if (this.token) opts.headers.Authorization = `Bearer ${this.token}`;
     if (body !== undefined) {
       opts.headers['Content-Type'] = 'application/json';
@@ -188,7 +209,9 @@ export class Client extends EventTarget {
     let res;
     try {
       res = await fetch(path, opts);
-    } catch {
+    } catch (e) {
+      // Replaced by a newer request: says nothing about the connection.
+      if (signal?.aborted && signal.reason === 'superseded') throw e;
       this.setOnline(false);
       throw new OfflineError();
     }
@@ -325,12 +348,12 @@ export class Client extends EventTarget {
     };
   }
 
-  setLocal(reply, events) {
+  setLocal(reply, events, quiet = false) {
     const prev = this.snapshot;
     this.snapshot = this.makeSnapshot(reply.state);
     this.deadline = reply.deadline;
     this.persist();
-    this.emit('state', { snapshot: this.snapshot, prev, events });
+    this.emit('state', { snapshot: this.snapshot, prev, events: quiet ? [] : events, quiet });
     this.scheduleLocalTick();
   }
 
@@ -347,8 +370,23 @@ export class Client extends EventTarget {
     this.snapshot = snapshot;
     this.deadline = null;
     this.persist();
-    this.emit('state', { snapshot, prev, events: silent ? [] : events });
+    // A quiet update catches up on what happened elsewhere: no chimes or prompts.
+    this.emit('state', { snapshot, prev, events: silent ? [] : events, quiet: silent });
     this.scheduleLocalTick();
+  }
+
+  /** Resolves once the server's latest state is in (or after `ms` without it). */
+  synced(ms = 4000) {
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.removeEventListener('state', onState);
+        resolve();
+      };
+      const onState = (e) => { if (!e.detail.snapshot.local) done(); };
+      const timer = setTimeout(done, ms);
+      this.addEventListener('state', onState);
+    });
   }
 
   /** Kept for callers that already hold a server snapshot. */
@@ -445,7 +483,7 @@ export class Client extends EventTarget {
     if (!this.engine || !this.snapshot || !this.settings || this.online) return;
     try {
       const r = this.engine.tick(this.snapshot.state, this.settings, this.now());
-      if (r.state.version !== this.snapshot.state.version || r.deadline !== this.deadline) this.setLocal(r, silent ? [] : r.events);
+      if (r.state.version !== this.snapshot.state.version || r.deadline !== this.deadline) this.setLocal(r, r.events, silent);
       else this.scheduleLocalTick(r.deadline);
     } catch {}
   }
@@ -534,17 +572,31 @@ export class Client extends EventTarget {
   pollNow() {
     clearTimeout(this.pollTimer);
     this.pollTimer = null;
-    if (!this.polling) this.pollOnce();
+    if (this.polling) {
+      // A request from before the phone put the app to sleep can hang for a
+      // long time (or fail on wake): don't wait for it, ask again.
+      if (Date.now() - this.pollStarted < 1500) return;
+      this.pollCtrl?.abort('superseded');
+    }
+    this.pollOnce();
   }
 
   async pollOnce() {
     if (!this.token) return;
+    const gen = ++this.pollGen;
+    const ctrl = new AbortController();
+    this.pollCtrl = ctrl;
     this.polling = true;
+    this.pollStarted = Date.now();
+    const timeout = setTimeout(() => ctrl.abort('timeout'), 8000);
+    let ok = false;
     try {
       if (this.queue.length) await this.flushQueue();
       const seq = this.cmdSeq;
       const sent = Date.now();
-      const r = await this.fetchJson('GET', '/api/sync');
+      const r = await this.fetchJson('GET', '/api/sync', undefined, ctrl.signal);
+      if (gen !== this.pollGen) return;
+      ok = true;
       this.clockSample(sent, Date.now(), r.received_at, r.server_time);
       if (this.queue.length) await this.flushQueue();
       const key = JSON.stringify(r.settings);
@@ -562,18 +614,29 @@ export class Client extends EventTarget {
         const prev = this.snapshot && !this.snapshot.local ? this.snapshot : null;
         this.applyServer(r.snapshot, deriveEvents(prev, r.snapshot), r.server_time);
       }
-    } catch {}
+    } catch {} finally {
+      clearTimeout(timeout);
+    }
+    if (gen !== this.pollGen) return; // a newer poll took over
     this.polling = false;
+    this.pollFails = ok ? 0 : this.pollFails + 1;
     this.schedulePoll();
   }
 
-  /** Poll often while a block is active, and exactly when it ends. */
+  /**
+   * On screen: every 2 s while a block is active (4 s when stopped), and
+   * exactly when the running block ends. In the background: every 30 s
+   * (phones freeze the app anyway; it catches up when opened). Failures are
+   * retried quickly at first: a phone's first request after waking often fails.
+   */
   schedulePoll() {
     clearTimeout(this.pollTimer);
-    if (!this.token || document.visibilityState === 'hidden') return;
+    if (!this.token) return;
     const s = this.snapshot?.state;
     const active = s && s.status !== 'stopped';
-    let delay = this.online ? (active ? 3000 : 6000) : 10000;
+    let delay = active ? 2000 : 4000;
+    if (this.pollFails) delay = Math.min(10000, 500 * 2 ** this.pollFails);
+    if (document.visibilityState === 'hidden') delay = Math.max(delay, 30000);
     if (this.online && s && s.status === 'running' && s.started_at != null) {
       const untilEnd = s.started_at + s.paused_ms + s.duration_ms - this.now() + 300;
       if (untilEnd > 0 && untilEnd < delay) delay = untilEnd;
@@ -584,6 +647,9 @@ export class Client extends EventTarget {
   disconnect() {
     clearTimeout(this.pollTimer);
     clearTimeout(this.tickTimer);
+    this.pollGen++;
+    this.pollCtrl?.abort('superseded');
+    this.polling = false;
     const ws = this.ws;
     this.ws = null;
     ws?.close();
@@ -618,8 +684,11 @@ export function deriveEvents(prev, next) {
   const p = prev.state;
   const n = next.state;
   const events = [];
+  const end = p.started_at + p.paused_ms + p.duration_ms;
+  // Only an end from the last few seconds rings: one from long ago happened
+  // while this device was asleep and is caught up quietly.
   const endedNaturally = p.status === 'running' && p.started_at != null && !p.open_ended
-    && p.started_at + p.paused_ms + p.duration_ms <= next.server_time + 1500;
+    && end <= next.server_time + 1500 && end >= next.server_time - 15000;
   if (p.block_id !== n.block_id) {
     if (endedNaturally) events.push({ type: 'finished', phase: p.phase, next: n.phase });
     if (endedNaturally && p.phase === 'long_break' && p.session.id !== n.session.id) events.push({ type: 'session_completed', pomodoros: p.session.pomodoros });

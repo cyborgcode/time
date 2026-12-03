@@ -307,3 +307,53 @@ fn leftovers_of_the_removed_infinite_mode_become_normal_blocks() {
     idle.tick(&s, T0);
     assert_eq!((idle.duration_ms, idle.open_ended), (25 * MINUTE, false));
 }
+
+#[test]
+fn a_late_tap_lands_on_the_block_that_was_on_screen() {
+    let s = settings();
+    let mut t = TimerState::new(&s, T0);
+    t.apply(Command::Start { phase: None }, &s, T0);
+    // Skip tapped a second before the pomodoro ends, arriving 5 s after it.
+    let tap = T0 + 25 * MINUTE - SECOND;
+    t.apply_at(Command::Skip, &s, tap, T0 + 25 * MINUTE + 5 * SECOND);
+    // It skipped the pomodoro (the break starts at the tap), not the break.
+    assert_eq!((t.phase, t.status), (Phase::ShortBreak, Status::Running));
+    assert_eq!(t.started_at, Some(tap));
+}
+
+#[test]
+fn an_offline_tap_never_overrides_a_newer_change_from_another_device() {
+    let s = settings();
+    // The phone saw the timer stopped and tapped start while offline at T0.
+    // Meanwhile the computer started at T0 + 5 min and paused at + 10 min.
+    let mut t = TimerState::new(&s, T0 - HOUR);
+    t.apply(Command::Start { phase: None }, &s, T0 + 5 * MINUTE);
+    t.apply(Command::Pause, &s, T0 + 10 * MINUTE);
+    let before = t.clone();
+    // The phone comes back online at + 20 min and replays its tap: dropped.
+    assert!(t.is_stale(&Command::Toggle, T0));
+    t.apply_at(Command::Toggle, &s, T0, T0 + 20 * MINUTE);
+    assert_eq!(t, before, "the computer's pause stays");
+    // Choosing what to focus on still applies.
+    let focus = Command::SetFocus { subject_id: Some("maths".into()), task_id: None };
+    assert!(!t.is_stale(&focus, T0));
+    t.apply_at(focus, &s, T0, T0 + 20 * MINUTE);
+    assert_eq!(t.subject_id.as_deref(), Some("maths"));
+}
+
+#[test]
+fn taps_replayed_in_order_all_apply() {
+    let s = settings();
+    let mut t = TimerState::new(&s, T0 - HOUR);
+    // Offline: start at T0, pause at + 5 min; replayed at + 20 min.
+    let now = T0 + 20 * MINUTE;
+    t.apply_at(Command::Start { phase: None }, &s, T0, now);
+    t.apply_at(Command::Pause, &s, T0 + 5 * MINUTE, now);
+    assert_eq!(t.status, Status::Paused);
+    assert_eq!(t.elapsed(now), 5 * MINUTE);
+    // A block that ended while the device was offline is caught up too.
+    let mut u = TimerState::new(&s, T0 - HOUR);
+    u.apply_at(Command::Start { phase: None }, &s, T0, T0 + 27 * MINUTE);
+    assert_eq!((u.phase, u.status), (Phase::ShortBreak, Status::Running));
+    assert_eq!(u.started_at, Some(T0 + 25 * MINUTE));
+}

@@ -111,7 +111,8 @@ function handleLaunchAction() {
   const action = new URLSearchParams(location.search).get('action');
   if (!action) return;
   history.replaceState(null, '', location.pathname + location.hash);
-  if (['toggle', 'start', 'pause', 'skip', 'stop'].includes(action)) api.command({ action });
+  // Act on the timer as it is now, not as this device last saw it.
+  if (['toggle', 'start', 'pause', 'skip', 'stop'].includes(action)) api.synced().then(() => api.command({ action }));
 }
 
 // ---------------------------------------------------------------------------
@@ -340,7 +341,7 @@ function preventBounce() {
 // ---------------------------------------------------------------------------
 
 function onState(e) {
-  const { snapshot, prev, events } = e.detail;
+  const { snapshot, prev, events, quiet } = e.detail;
   const s = snapshot.state;
   for (const ev of events) {
     if (ev.type === 'finished') {
@@ -357,10 +358,11 @@ function onState(e) {
     if (ev.type === 'session_reset' && ev.expired) toast('Session reset after inactivity');
   }
   const p = prev?.state;
-  // A focus block just ended: offer the focus rating.
+  // A focus block just ended: offer the focus rating (not when it ended while
+  // this device was closed: that is only caught up).
   if (p && p.phase === 'pomodoro' && (p.status === 'running' || p.status === 'paused') && p.block_id !== s.block_id) {
     if (statsMounted()) drawStats();
-    if (timing(prev, api.now()).elapsed >= 5 * 60000 && document.visibilityState === 'visible') askReflection(p.block_id);
+    if (!quiet && timing(prev, api.now()).elapsed >= 5 * 60000 && document.visibilityState === 'visible') askReflection(p.block_id);
   }
   tickTimer();
   syncAmbient();
@@ -398,10 +400,15 @@ function frame() {
   document.title = prefs.titleTimer && active ? `${s.status === 'paused' ? '⏸ ' : ''}${label}` : 'time';
 
   // Ring locally the moment the countdown hits zero when there's no push
-  // channel (polling or offline); the server catches up right after.
+  // channel (polling or offline); the server catches up right after. A block
+  // that ended while the app was asleep doesn't ring when it is opened.
   if (s.status === 'running' && !t.countUp && t.remaining <= 0 && (api.realtime === 'poll' || !api.online) && lastLocalFinish !== s.block_id) {
     lastLocalFinish = s.block_id;
-    alertFinished(s.phase);
+    // (A computer's background tab runs late, up to a minute; a phone's app
+    // doesn't run at all in the background, so late there means it was asleep.)
+    const late = api.now() - (s.started_at + s.paused_ms + s.duration_ms);
+    const backgroundTab = document.visibilityState === 'hidden' && document.documentElement.dataset.layout === 'desktop';
+    if (late < (backgroundTab ? 90000 : 5000)) alertFinished(s.phase);
     api.refresh();
   }
   renderOverlay(s, t);
@@ -490,7 +497,9 @@ function shortcuts(e) {
   if (!s) return;
   const go = (hash) => () => { location.hash = hash; };
   const keys = {
-    ' ': () => api.command({ action: 'toggle' }),
+    // What the button on screen says, not a toggle: a device that hasn't
+    // caught up yet can't pause a timer it shows as stopped.
+    ' ': () => api.command({ action: s.status === 'running' ? 'pause' : s.status === 'paused' ? 'resume' : 'start' }),
     s: () => s.status !== 'stopped' && api.command({ action: 'skip' }),
     x: () => s.status !== 'stopped' && api.command({ action: 'stop' }),
     r: () => s.status === 'running' && api.command({ action: 'rewind', ms: 60000 }),

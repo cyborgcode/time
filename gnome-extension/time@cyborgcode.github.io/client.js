@@ -93,7 +93,12 @@ export class TimeClient {
         this._mode = null;
         this._pollId = 0;
         this._polling = false;
-        this._background = false;
+        this._pollGen = 0; // polls started so far; only the latest one counts
+        this._pollCancel = null;
+        this._pollStarted = 0;
+        this._lastPollOk = 0;
+        this._background = false; // screen locked
+        this._away = false; // no keyboard or mouse for a while
         this._dataVersion = null;
         this._settingsKey = null;
     }
@@ -227,7 +232,7 @@ export class TimeClient {
 
     // --- REST ---------------------------------------------------------------
 
-    request(method, path, body = undefined, { auth = true, server = this._serverUrl } = {}) {
+    request(method, path, body = undefined, { auth = true, server = this._serverUrl, cancellable = null } = {}) {
         return new Promise((resolve, reject) => {
             let msg;
             try {
@@ -244,7 +249,7 @@ export class TimeClient {
                 msg.request_headers.append('Authorization', `Bearer ${this._token}`);
             if (body !== undefined)
                 msg.set_request_body_from_bytes('application/json', new GLib.Bytes(encoder.encode(JSON.stringify(body))));
-            this._session.send_and_read_async(msg, GLib.PRIORITY_DEFAULT, null, (session, res) => {
+            this._session.send_and_read_async(msg, GLib.PRIORITY_DEFAULT, cancellable, (session, res) => {
                 let text = '';
                 try {
                     const bytes = session.send_and_read_finish(res);
@@ -252,7 +257,9 @@ export class TimeClient {
                 } catch (e) {
                     const err = new Error(e.message);
                     err.network = true;
-                    if (server === this._serverUrl)
+                    // Replaced by a newer request: says nothing about the connection.
+                    err.superseded = cancellable?.reason === 'superseded';
+                    if (server === this._serverUrl && !err.superseded)
                         this._setOnline(false);
                     reject(err);
                     return;
@@ -287,10 +294,13 @@ export class TimeClient {
         const now = this.now();
         const at = cmd.at ?? now;
         this._cmdSeq++;
-        if (this.engine && this.snapshot && this.settings) {
+        const state = this.snapshot?.state;
+        // A pause dated back (idle) to before the timer's latest change (made
+        // on another device meanwhile) is dropped by the server: don't show it.
+        const stale = state && at < state.changed_at && cmd.action !== 'set_focus';
+        if (this.engine && state && this.settings && !stale) {
             try {
-                const state = this.snapshot.state;
-                let reply = this.engine.apply(state, this.settings, cmd, Math.min(now, Math.max(at, state.changed_at)));
+                let reply = this.engine.apply(state, this.settings, cmd, Math.min(now, at));
                 reply = this.engine.tick(reply.state, this.settings, now);
                 this._setLocal(reply, []);
             } catch (e) {
@@ -613,11 +623,34 @@ export class TimeClient {
 
     // --- polling (serverless servers) ---------------------------------------
 
-    /** Slow polling down while the screen is locked. */
+    /** Slow polling down while the screen is locked; catch up when unlocked. */
     setBackground(background) {
         this._background = background;
-        if (!background && this._mode === 'poll')
+        if (!background)
+            this.wake();
+    }
+
+    /** Slow polling down while nobody is at the computer; catch up on return. */
+    setAway(away) {
+        this._away = away;
+        if (!away)
+            this.wake();
+    }
+
+    /**
+     * Someone is looking (back at the computer, unlocked, opened the menu):
+     * fetch the latest state from the other devices now.
+     */
+    wake() {
+        if (!this.configured || this.destroyed)
+            return;
+        this._catchUp();
+        if (this._mode === 'poll')
             this._pollNow();
+        else if (this._ws)
+            this.ping();
+        else
+            this.connect();
     }
 
     _pollNow() {
@@ -625,21 +658,53 @@ export class TimeClient {
             GLib.source_remove(this._pollId);
             this._pollId = 0;
         }
-        if (!this._polling)
-            this._pollOnce();
+        if (this._polling) {
+            // A request from before a suspend can hang for a long time: don't
+            // wait for it, ask again.
+            if (Date.now() - this._pollStarted < 1500)
+                return;
+            this._cancelPoll();
+        }
+        this._pollOnce();
+    }
+
+    _cancelPoll() {
+        if (this._pollCancel) {
+            this._pollCancel.reason = 'superseded';
+            this._pollCancel.cancel();
+            this._pollCancel = null;
+        }
     }
 
     async _pollOnce() {
         if (!this.configured || this.destroyed)
             return;
+        const gen = ++this._pollGen;
+        const cancellable = new Gio.Cancellable();
+        this._pollCancel = cancellable;
         this._polling = true;
+        this._pollStarted = Date.now();
+        // Give up on a request after 8 s (and retry soon) instead of Soup's 20 s.
+        let timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 8000, () => {
+            timeoutId = 0;
+            cancellable.reason = 'timeout';
+            cancellable.cancel();
+            return GLib.SOURCE_REMOVE;
+        });
         try {
             if (this.queue.length)
                 await this._flushQueue();
             const seq = this._cmdSeq;
             const sent = Date.now();
-            const r = await this.request('GET', '/api/sync');
+            const r = await this.request('GET', '/api/sync', undefined, {cancellable});
+            if (gen !== this._pollGen)
+                return;
             this._clockSample(sent, Date.now(), r.received_at, r.server_time);
+            // Nothing heard for a while (suspended, offline): what happened
+            // meanwhile is caught up quietly, without sounds or notifications.
+            if (this._lastPollOk && Date.now() - this._lastPollOk > 75000)
+                this._resync = true;
+            this._lastPollOk = Date.now();
             r.stale = seq !== this._cmdSeq || this._inflight > 0;
             this._retry = 0;
             this._setOnline(true);
@@ -662,15 +727,30 @@ export class TimeClient {
                 this._applySnapshot(r.snapshot, deriveEvents(prev, r.snapshot));
             }
         } catch (e) {
+            if (gen !== this._pollGen || e.superseded)
+                return;
             if (e.status === undefined) {
                 this._setOnline(false);
                 this._retry++;
             }
+        } finally {
+            if (timeoutId)
+                GLib.source_remove(timeoutId);
+            if (this._pollCancel === cancellable)
+                this._pollCancel = null;
         }
+        if (gen !== this._pollGen)
+            return; // a newer poll took over
         this._polling = false;
         this._schedulePoll();
     }
 
+    /**
+     * At the computer: every 3 s while a block is active (5 s when stopped),
+     * and exactly when the running block ends. Locked or away: every 30 s,
+     * with a catch-up the moment you're back. Failures are retried quickly at
+     * first (1, 2, 4 … s).
+     */
     _schedulePoll() {
         if (this.destroyed || !this.configured)
             return;
@@ -678,9 +758,9 @@ export class TimeClient {
             GLib.source_remove(this._pollId);
         const s = this.snapshot?.state;
         const active = s && s.status !== 'stopped';
-        let delay = this.online ? (active ? 5000 : 15000) : Math.min(15000, 2000 * 2 ** this._retry);
-        if (this._background)
-            delay *= 4;
+        let delay = this.online ? (active ? 3000 : 5000) : Math.min(15000, 1000 * 2 ** Math.max(0, this._retry - 1));
+        if (this._background || this._away)
+            delay = Math.max(delay, 30000);
         // Wake up right when the running block ends.
         if (s && s.status === 'running' && s.started_at !== null && s.started_at !== undefined) {
             const untilEnd = s.started_at + s.paused_ms + s.duration_ms - this.now() + 300;
@@ -699,6 +779,9 @@ export class TimeClient {
             GLib.source_remove(this._pollId);
             this._pollId = 0;
         }
+        this._pollGen++;
+        this._cancelPoll();
+        this._polling = false;
         if (this._reconnectId) {
             GLib.source_remove(this._reconnectId);
             this._reconnectId = 0;
@@ -732,8 +815,9 @@ export class TimeClient {
 
     destroy() {
         this.destroyed = true;
-        this.disconnect();
+        // Nobody listens any more (the panel is already gone): say nothing.
         this._handlers.clear();
+        this.disconnect();
         this._session.abort();
     }
 }
@@ -748,8 +832,11 @@ export function deriveEvents(prev, next) {
     const p = prev.state;
     const n = next.state;
     const events = [];
+    const end = p.started_at + p.paused_ms + p.duration_ms;
+    // Only an end from the last few seconds rings: one from long ago happened
+    // while this computer was asleep and is caught up quietly.
     const endedNaturally = p.status === 'running' && p.started_at !== null && !p.open_ended &&
-        p.started_at + p.paused_ms + p.duration_ms <= next.server_time + 1500;
+        end <= next.server_time + 1500 && end >= next.server_time - 15000;
     if (p.block_id !== n.block_id) {
         if (endedNaturally)
             events.push({type: 'finished', phase: p.phase, next: n.phase});

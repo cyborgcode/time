@@ -117,28 +117,29 @@ fn snapshot_of(state: &TimerState, settings: &Settings, now: i64) -> Snapshot {
     }
 }
 
-/// Advance the state to `now` (clock events), then apply the operation (user events).
+/// Advance the state (clock events) and apply the operation (user events).
 fn run_op(state: &mut TimerState, settings: &Settings, op: &Op, now: i64) -> (Vec<Event>, Vec<Event>) {
-    let clock = state.tick(settings, now);
-    let user = match op {
-        Op::Tick => vec![],
+    match op {
+        Op::Tick => (state.tick(settings, now), vec![]),
+        // A command lands at the moment it was tapped (`at`), which can lie in
+        // the past: the clock runs up to then, the command applies, and the
+        // clock runs on to now. A tap aimed at a timer that has changed since
+        // on another device is dropped (see `TimerState::is_stale`).
         Op::Command(cmd, at) => {
-            let when = at.map(|t| t.max(state.changed_at).min(now)).unwrap_or(now);
-            let mut events = state.apply(cmd.clone(), settings, when);
-            if when < now {
-                events.extend(state.tick(settings, now));
+            let at = at.map_or(now, |t| t.min(now));
+            if state.is_stale(cmd, at) {
+                return (state.tick(settings, now), vec![]);
             }
-            events
+            let clock = state.tick(settings, at.max(state.changed_at));
+            let user = state.apply_at(cmd.clone(), settings, at, now);
+            (clock, user)
         }
         Op::Settings(s) => {
-            if state.apply_settings(s, now) {
-                vec![Event::Changed]
-            } else {
-                vec![]
-            }
+            let clock = state.tick(settings, now);
+            let user = if state.apply_settings(s, now) { vec![Event::Changed] } else { vec![] };
+            (clock, user)
         }
-    };
-    (clock, user)
+    }
 }
 
 impl Hub {
